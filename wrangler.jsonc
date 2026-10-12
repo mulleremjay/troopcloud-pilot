@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "troopcloud-pilot",
-  "main": "src/worker.js",
+  "main": "worker.js",
   "compatibility_date": "2026-10-12",
   "assets": { "directory": "." },
   "d1_databases": [

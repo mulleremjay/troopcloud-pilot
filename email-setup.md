@@ -1,11 +1,13 @@
-# Turn on live TroopCloud email
+# Turn on live TroopCloud email without a domain
 
-1. Create a free Resend account and verify a sending domain.
-2. In Resend, create an API key with **Sending access**.
-3. In Cloudflare: **Workers & Pages** > **troopcloud-pilot** > **Settings** > **Variables and Secrets**, add these secrets:
-   - `RESEND_API_KEY`: the Resend API key
-   - `RESEND_FROM`: `TroopCloud <hello@your-verified-domain>`
+1. Create a free Brevo account.
+2. Add your existing email address as a sender and confirm the verification code Brevo emails to you.
+3. In Brevo, create an SMTP/API key.
+4. In Cloudflare: **Workers & Pages** > **troopcloud-pilot** > **Settings** > **Variables and Secrets**, add these secrets:
+   - `BREVO_API_KEY`: the Brevo API key
+   - `BREVO_FROM_EMAIL`: your verified sender email address
+   - `BREVO_FROM_NAME`: `TroopCloud`
    - `SUPERVISOR_EMAIL`: the inbox that should receive staff and shift alerts
-4. Save. Cloudflare applies the values to the Worker.
+5. Save. Cloudflare applies the values to the Worker.
 
-Never put the Resend API key in GitHub or share it in chat.
+Brevo may use a compliance sender address until you connect a custom domain. Never put the API key in GitHub or share it in chat.

@@ -4,18 +4,18 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) {
-      if (url.pathname === '/schema.sql' || url.pathname === '/wrangler.jsonc' || url.pathname.startsWith('/src/') || url.pathname.endsWith('.zip')) return new Response('Not found', { status: 404 });
+      if (url.pathname === '/schema.sql' || url.pathname === '/wrangler.jsonc' || url.pathname === '/worker.js' || url.pathname.startsWith('/src/') || url.pathname === '/.git' || url.pathname.startsWith('/.git/') || url.pathname === '/.wrangler' || url.pathname.startsWith('/.wrangler/') || url.pathname.endsWith('.zip')) return new Response('Not found', { status: 404 });
       return env.ASSETS.fetch(request);
     }
     try { return await api(request, env, url); }
-  catch (error) {
-  console.error({ path: url.pathname, error: String(error) });
-  if (url.pathname === '/api/setup') {
-    const detail = error instanceof Error ? error.message : String(error);
-    return respond({ error: 'Supervisor setup issue: ' + detail }, 500);
-  }
-  return respond({ error: 'Something went wrong. Please try again.' }, 500);
-}
+    catch (error) {
+      console.error({ path: url.pathname, error: String(error) });
+      if (url.pathname === '/api/setup') {
+        const detail = error instanceof Error ? error.message : String(error);
+        return respond({ error: 'Supervisor setup issue: ' + detail }, 500);
+      }
+      return respond({ error: 'Something went wrong. Please try again.' }, 500);
+    }
   }
 };
 
@@ -28,6 +28,8 @@ async function api(request, env, url) {
   const user = await me(request, env);
   if (!user) return respond({ error: 'Please sign in.' }, 401);
   if (method === 'GET' && path === '/api/me') return respond({ user });
+  if (method === 'GET' && path === '/api/profile') return profile(env, user);
+  if (method === 'POST' && path === '/api/profile') return saveProfile(request, env, user);
   if (method === 'GET' && path === '/api/events') return events(env, user);
   if (method === 'GET' && path === '/api/my-shifts') return shifts(env, user);
   const eventId = numberIn(path);
@@ -90,6 +92,8 @@ async function events(env,user) {
   return respond({events:[...grouped.values()]});
 }
 async function shifts(env,user) { const result=await env.DB.prepare("SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status,a.status assignment_status,a.cancel_reason,r.title role_title,r.tier FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.user_id=? ORDER BY e.starts_at").bind(user.id).all(); return respond({shifts:result.results}); }
+async function profile(env,user) { const result=await env.DB.prepare('SELECT region,has_transport,emergency_name,emergency_phone,event_experience,profile_completed,terms_accepted_at FROM users WHERE id=?').bind(user.id).first(); return respond({profile:result}); }
+async function saveProfile(request,env,user) { const body=await request.json(); const region=String(body.region||'').trim(), emergencyName=String(body.emergencyName||'').trim(), emergencyPhone=String(body.emergencyPhone||'').trim(), experience=String(body.experience||'').trim(); if(!region||!emergencyName||!emergencyPhone||!body.termsAccepted)return respond({error:'Complete the required fields and accept the staffing policy.'},400); await env.DB.prepare("UPDATE users SET region=?,has_transport=?,emergency_name=?,emergency_phone=?,event_experience=?,profile_completed=1,terms_accepted_at=COALESCE(terms_accepted_at,CURRENT_TIMESTAMP) WHERE id=?").bind(region,body.hasTransport?1:0,emergencyName,emergencyPhone,experience.slice(0,1200),user.id).run(); return respond({ok:true}); }
 async function join(request,env,user,eventId) {
   const body=await request.json(), role=await env.DB.prepare("SELECT r.*,e.title event_title FROM event_roles r JOIN events e ON e.id=r.event_id WHERE r.id=? AND r.event_id=? AND e.status='open'").bind(body.roleId,eventId).first();
   if(!role)return respond({error:'This role is unavailable.'},400); if(user.tier<role.tier)return respond({error:'This role requires Tier '+role.tier+'.'},403);

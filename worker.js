@@ -119,5 +119,5 @@ function cookie(request,key){const part=request.headers.get('Cookie')?.split(';'
 function respond(data,status=200,headers={}){return new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers}})}
 function base64(bytes){return btoa(String.fromCharCode(...new Uint8Array(bytes)))}
 function bytes(value){return Uint8Array.from(atob(value),c=>c.charCodeAt(0))}
-async function passwordHash(password,salt){const actualSalt=salt||base64(crypto.getRandomValues(new Uint8Array(16)));const key=await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:bytes(actualSalt),iterations:150000,hash:'SHA-256'},key,256);return{hash:base64(bits),salt:actualSalt}}
+async function passwordHash(password,salt){const actualSalt=salt||base64(crypto.getRandomValues(new Uint8Array(16)));const key=await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:bytes(actualSalt),iterations:100000,hash:'SHA-256'},key,256);return{hash:base64(bits),salt:actualSalt}}
 async function passwordMatch(password,salt,hash){return (await passwordHash(password,salt)).hash===hash}

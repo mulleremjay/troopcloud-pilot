@@ -8,7 +8,14 @@ export default {
       return env.ASSETS.fetch(request);
     }
     try { return await api(request, env, url); }
-    catch (error) { console.error(error); return respond({ error: 'Something went wrong. Please try again.' }, 500); }
+  catch (error) {
+  console.error({ path: url.pathname, error: String(error) });
+  if (url.pathname === '/api/setup') {
+    const detail = error instanceof Error ? error.message : String(error);
+    return respond({ error: 'Supervisor setup issue: ' + detail }, 500);
+  }
+  return respond({ error: 'Something went wrong. Please try again.' }, 500);
+}
   }
 };
 

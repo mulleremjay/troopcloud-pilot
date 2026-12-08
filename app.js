@@ -1,6 +1,6 @@
 const root=document.querySelector('#app');let state={user:null,events:[],view:'home'},noticeTimer,pwaPrompt;
 const splashStarted=performance.now();
-function finishBoot(){const splash=document.querySelector('#splash');if(!splash)return;setTimeout(()=>{splash.classList.add('splash-out');setTimeout(()=>splash.remove(),360)},Math.max(0,1450-(performance.now()-splashStarted)))}
+function finishBoot(){const splash=document.querySelector('#splash');if(!splash)return;setTimeout(()=>{splash.classList.add('splash-out');setTimeout(()=>splash.remove(),360)},Math.max(0,4600-(performance.now()-splashStarted)))}
 const installedApp=()=>window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true;
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();pwaPrompt=event});
 window.addEventListener('appinstalled',()=>{pwaPrompt=null;notice('TroopCloud is installed on this device.');});

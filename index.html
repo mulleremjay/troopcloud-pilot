@@ -21,7 +21,14 @@
 </head>
 <body>
   <div id="splash" class="splash" role="status" aria-label="Loading TroopCloud">
-    <img class="splash-loader" src="/icons/troopcloud-loader.svg" alt="TroopCloud loading">
+    <div class="splash-cloud" role="img" aria-label="TroopCloud loading">
+      <img src="/icons/troopcloud-cloud-base.png" alt="">
+      <svg viewBox="0 0 540 294" aria-hidden="true">
+        <path class="load-left" d="M2 294A91 91 0 0 1 184 294"/>
+        <path class="load-centre" d="M133 294A137 137 0 0 1 407 294"/>
+        <path class="load-right" d="M356 294A91 91 0 0 1 538 294"/>
+      </svg>
+    </div>
     <div class="splash-name">Troop<span>Cloud</span></div>
     <p>CREW OPERATIONS</p>
   </div>

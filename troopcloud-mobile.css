@@ -8,3 +8,5 @@
 .ops-table{width:100%;border-collapse:collapse;font-size:13px}.ops-table th,.ops-table td{padding:10px 8px;border-bottom:1px solid rgba(255,255,255,.13);text-align:left;white-space:nowrap}.audit-list{margin:0;padding-left:18px;display:grid;gap:8px;font-size:13px;color:var(--muted)}.panel h3{margin-top:0}
 .document-downloaded{opacity:.48!important;filter:grayscale(1);pointer-events:none;cursor:default}
 @media(max-width:680px){.header-actions #refreshLive{display:inline-grid!important;place-items:center;width:40px;height:40px;padding:0;font-size:0}.header-actions #refreshLive::before{content:'↻';font-size:24px;line-height:1;font-weight:500}.header-actions{gap:7px}}
+.header h1{font-size:30px!important;line-height:1.05}
+@media(max-width:680px){.header h1{font-size:23px!important;line-height:1.08}}

@@ -1,5 +1,7 @@
 import webpush from 'web-push';
 
+// Production release: event details, locations, images and crew reminders.
+
 const encoder = new TextEncoder();
 
 export default {

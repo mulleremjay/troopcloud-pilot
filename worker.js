@@ -76,12 +76,13 @@ async function emailStatus(env){
 function pushReady(env){return Boolean(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY&&env.VAPID_SUBJECT)}
 async function ensurePushSchema(env){
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS push_subscriptions (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,endpoint TEXT NOT NULL UNIQUE,p256dh TEXT NOT NULL,auth TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS push_preferences (user_id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id)").run();
 }
 async function pushStatus(env,user){
   await ensurePushSchema(env);
-  const subscribed=await env.DB.prepare('SELECT id FROM push_subscriptions WHERE user_id=? LIMIT 1').bind(user.id).first();
-  return respond({configured:pushReady(env),publicKey:pushReady(env)?env.VAPID_PUBLIC_KEY:null,subscribed:Boolean(subscribed)});
+  const [subscribed,preference]=await Promise.all([env.DB.prepare('SELECT id FROM push_subscriptions WHERE user_id=? LIMIT 1').bind(user.id).first(),env.DB.prepare('SELECT enabled FROM push_preferences WHERE user_id=?').bind(user.id).first()]);
+  return respond({configured:pushReady(env),publicKey:pushReady(env)?env.VAPID_PUBLIC_KEY:null,subscribed:Boolean(subscribed),preferenceEnabled:Boolean(preference?.enabled)});
 }
 async function subscribePush(request,env,user){
   if(!pushReady(env))return respond({error:'Push notifications are not configured yet.'},503);
@@ -89,6 +90,7 @@ async function subscribePush(request,env,user){
   if(!/^https:\/\//.test(endpoint)||!p256dh||!auth)return respond({error:'This device did not provide a valid push subscription.'},400);
   await ensurePushSchema(env);
   await env.DB.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth,updated_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,updated_at=CURRENT_TIMESTAMP").bind(user.id,endpoint,p256dh,auth).run();
+  await env.DB.prepare("INSERT INTO push_preferences (user_id,enabled,updated_at) VALUES (?,1,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET enabled=1,updated_at=CURRENT_TIMESTAMP").bind(user.id).run();
   return respond({ok:true});
 }
 async function unsubscribePush(request,env,user){
@@ -96,6 +98,7 @@ async function unsubscribePush(request,env,user){
   await ensurePushSchema(env);
   if(body.endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(user.id,String(body.endpoint)).run();
   else await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(user.id).run();
+  await env.DB.prepare("INSERT INTO push_preferences (user_id,enabled,updated_at) VALUES (?,0,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET enabled=0,updated_at=CURRENT_TIMESTAMP").bind(user.id).run();
   return respond({ok:true});
 }
 async function push(env,userId,title,body,url='/'){
@@ -164,11 +167,12 @@ async function login(request, env) {
   if (!user || !(await passwordMatch(body.password || '', user.password_salt, user.password_hash))) return respond({ error:'Incorrect email or password.' },401);
   if (user.status === 'pending') return respond({ error:'Your registration is awaiting supervisor approval.' },403);
   if (user.status !== 'active') return respond({ error:'This account is unavailable.' },403);
+  const previous=await me(request,env); if(previous){await ensurePushSchema(env);await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(previous.id).run();}
   const token = crypto.randomUUID() + crypto.randomUUID(), expires = new Date(Date.now()+1209600000).toISOString();
   await env.DB.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)').bind(token,user.id,expires).run();
   return respond({ user:clean(user) },200,{ 'Set-Cookie':'tc_session='+token+'; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=1209600' });
 }
-async function logout(request,env) { const token=cookie(request,'tc_session'); if(token) await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(token).run(); return respond({ok:true},200,{ 'Set-Cookie':'tc_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0' }); }
+async function logout(request,env) { const user=await me(request,env),token=cookie(request,'tc_session'); if(user){await ensurePushSchema(env);await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(user.id).run();} if(token) await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(token).run(); return respond({ok:true},200,{ 'Set-Cookie':'tc_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0' }); }
 async function me(request,env) { const token=cookie(request,'tc_session'); if(!token)return null; const user=await env.DB.prepare("SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at > datetime('now')").bind(token).first(); return user?clean(user):null; }
 
 async function events(env,user) {

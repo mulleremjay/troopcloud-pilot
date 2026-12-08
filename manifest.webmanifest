@@ -1,0 +1,19 @@
+{
+  "name": "TroopCloud — Event staffing",
+  "short_name": "TroopCloud",
+  "description": "Event staffing, shift requests and crew operations.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#071d49",
+  "theme_color": "#071d49",
+  "icons": [
+    {
+      "src": "/icons/troopcloud-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

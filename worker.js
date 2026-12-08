@@ -38,6 +38,7 @@ async function api(request, env, url) {
   const user = await me(request, env);
   if (!user) return respond({ error: 'Please sign in.' }, 401);
   if (method === 'GET' && path === '/api/me') return respond({ user });
+  if (method === 'GET' && path === '/api/notifications') return recentNotifications(env, user);
   if (method === 'GET' && path === '/api/push/status') return pushStatus(env, user);
   if (method === 'POST' && path === '/api/push/subscribe') return subscribePush(request, env, user);
   if (method === 'POST' && path === '/api/push/unsubscribe') return unsubscribePush(request, env, user);
@@ -109,6 +110,10 @@ async function emailStatus(env){
     brevoReady:Boolean(env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL),
     lastNotification:recent?{status:recent.status,createdAt:recent.created_at}:null
   });
+}
+async function recentNotifications(env,user){
+  const rows=await env.DB.prepare("SELECT MAX(id) AS id,subject,body,MAX(created_at) AS created_at,MAX(status) AS status FROM notification_log WHERE user_id=? GROUP BY subject,body ORDER BY id DESC LIMIT 3").bind(user.id).all();
+  return respond({notifications:rows.results||[]});
 }
 
 function pushReady(env){return Boolean(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY&&env.VAPID_SUBJECT)}

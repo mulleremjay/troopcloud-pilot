@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#071d49" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -19,6 +19,12 @@
   <link rel="stylesheet" href="troopcloud-premium.css" />
 </head>
 <body>
+  <div id="splash" class="splash" role="status" aria-label="Loading TroopCloud">
+    <div class="splash-mark"><img src="/icons/troopcloud-icon.svg" alt=""></div>
+    <img class="splash-logo" src="/troopcloud-logo.webp" alt="TroopCloud">
+    <p>CREW OPERATIONS</p>
+    <div class="splash-line"><i></i></div>
+  </div>
   <main id="app" class="pilot-app" aria-live="polite"></main>
   <div id="notice" class="notice" role="status"></div>
   <script src="app.js"></script>

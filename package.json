@@ -2,6 +2,9 @@
   "name": "troopcloud-pilot",
   "private": true,
   "type": "module",
+  "scripts": {
+    "postinstall": "node scripts/prepare-public.mjs"
+  },
   "dependencies": {
     "web-push": "^3.6.7"
   },

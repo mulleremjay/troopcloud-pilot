@@ -1,9 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="TroopCloud loading">
-  <path d="M22 111a35 35 0 0 1 70 0" fill="none" stroke="#071d49" stroke-width="19" stroke-linecap="butt"/>
-  <path d="M68 111a35 35 0 0 1 70 0" fill="none" stroke="#071d49" stroke-width="19" stroke-linecap="butt"/>
-  <path d="M46 139a34 34 0 0 1 68 0" fill="none" stroke="#071d49" stroke-width="19" stroke-linecap="butt"/>
-  <g>
-    <path d="M45 64a35 35 0 0 1 70 0" fill="none" stroke="#2d7cff" stroke-width="19" stroke-linecap="butt"/>
-    <animateTransform attributeName="transform" type="rotate" from="0 80 80" to="360 80 80" dur="1.25s" repeatCount="indefinite"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 160" role="img" aria-label="TroopCloud loading">
+  <g fill="none" stroke="#06154a" stroke-width="19" stroke-linecap="butt">
+    <path d="M55 61a35 35 0 0 1 70 0"/>
+    <path d="M16 119a35 35 0 0 1 70 0"/>
+    <path d="M55 143a35 35 0 0 1 70 0"/>
+    <path d="M94 119a35 35 0 0 1 70 0"/>
+  </g>
+  <g fill="none" stroke="#2d7cff" stroke-width="19" stroke-linecap="butt">
+    <path d="M55 61a35 35 0 0 1 70 0"><animate attributeName="opacity" values="1;1;1;1" dur="1.28s" repeatCount="indefinite"/></path>
+    <path d="M16 119a35 35 0 0 1 70 0"><animate attributeName="opacity" values="0;0;1;1" keyTimes="0;0.25;0.25;1" dur="1.28s" repeatCount="indefinite"/></path>
+    <path d="M55 143a35 35 0 0 1 70 0"><animate attributeName="opacity" values="0;0;0;1" keyTimes="0;0.5;0.5;1" dur="1.28s" repeatCount="indefinite"/></path>
+    <path d="M94 119a35 35 0 0 1 70 0"><animate attributeName="opacity" values="0;0;0;1" keyTimes="0;0.75;0.75;1" dur="1.28s" repeatCount="indefinite"/></path>
   </g>
 </svg>

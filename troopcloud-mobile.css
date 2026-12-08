@@ -10,3 +10,4 @@
 @media(max-width:680px){.header-actions #refreshLive{display:inline-grid!important;place-items:center;width:40px;height:40px;padding:0;font-size:0}.header-actions #refreshLive::before{content:'↻';font-size:24px;line-height:1;font-weight:500}.header-actions{gap:7px}}
 .header h1{font-size:30px!important;line-height:1.05}
 @media(max-width:680px){.header h1{font-size:23px!important;line-height:1.08}}
+.header{align-items:flex-start}.header-brand{flex-direction:column;align-items:flex-start;gap:6px}.header-brand>div{display:block!important}.header h1{font-size:36px!important;line-height:1.02;margin:0}.header-brand h1{max-width:none!important;white-space:normal!important;overflow:visible!important;text-overflow:clip!important}@media(max-width:680px){.header h1{font-size:28px!important}.header-brand{gap:5px}}

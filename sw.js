@@ -1,5 +1,5 @@
-const CACHE='troopcloud-shell-v4';
-const APP_SHELL=['/','/index.html','/styles.css','/pilot.css','/troopcloud-forms.css','/troopcloud-ops.css','/troopcloud-night.css','/troopcloud-premium.css','/troopcloud-mobile.css','/app.js','/troopcloud-logo.webp','/manifest.webmanifest','/icons/troopcloud-icon.svg','/icons/troopcloud-cloud-base.png','/offline.html'];
+const CACHE='troopcloud-shell-v5';
+const APP_SHELL=['/','/index.html','/styles.css','/pilot.css','/troopcloud-forms.css','/troopcloud-ops.css','/troopcloud-night.css','/troopcloud-premium.css','/troopcloud-mobile.css','/troopcloud-loader.css','/app.js','/troopcloud-logo.webp','/manifest.webmanifest','/icons/troopcloud-icon.svg','/icons/troopcloud-cloud-base.png','/offline.html'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(APP_SHELL)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',event=>{

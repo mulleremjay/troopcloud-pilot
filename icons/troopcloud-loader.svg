@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-label="TroopCloud loading">
+  <path d="M22 111a35 35 0 0 1 70 0" fill="none" stroke="#071d49" stroke-width="19" stroke-linecap="butt"/>
+  <path d="M68 111a35 35 0 0 1 70 0" fill="none" stroke="#071d49" stroke-width="19" stroke-linecap="butt"/>
+  <path d="M46 139a34 34 0 0 1 68 0" fill="none" stroke="#071d49" stroke-width="19" stroke-linecap="butt"/>
+  <g>
+    <path d="M45 64a35 35 0 0 1 70 0" fill="none" stroke="#2d7cff" stroke-width="19" stroke-linecap="butt"/>
+    <animateTransform attributeName="transform" type="rotate" from="0 80 80" to="360 80 80" dur="1.25s" repeatCount="indefinite"/>
+  </g>
+</svg>

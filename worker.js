@@ -1,3 +1,5 @@
+import webpush from 'web-push';
+
 const encoder = new TextEncoder();
 
 export default {
@@ -28,6 +30,9 @@ async function api(request, env, url) {
   const user = await me(request, env);
   if (!user) return respond({ error: 'Please sign in.' }, 401);
   if (method === 'GET' && path === '/api/me') return respond({ user });
+  if (method === 'GET' && path === '/api/push/status') return pushStatus(env, user);
+  if (method === 'POST' && path === '/api/push/subscribe') return subscribePush(request, env, user);
+  if (method === 'POST' && path === '/api/push/unsubscribe') return unsubscribePush(request, env, user);
   if (method === 'GET' && path === '/api/profile') return profile(env, user);
   if (method === 'POST' && path === '/api/profile') return saveProfile(request, env, user);
   if (method === 'GET' && path === '/api/events') return events(env, user);
@@ -68,6 +73,62 @@ async function emailStatus(env){
   });
 }
 
+function pushReady(env){return Boolean(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY&&env.VAPID_SUBJECT)}
+async function ensurePushSchema(env){
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS push_subscriptions (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,endpoint TEXT NOT NULL UNIQUE,p256dh TEXT NOT NULL,auth TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id)").run();
+}
+async function pushStatus(env,user){
+  await ensurePushSchema(env);
+  const subscribed=await env.DB.prepare('SELECT id FROM push_subscriptions WHERE user_id=? LIMIT 1').bind(user.id).first();
+  return respond({configured:pushReady(env),publicKey:pushReady(env)?env.VAPID_PUBLIC_KEY:null,subscribed:Boolean(subscribed)});
+}
+async function subscribePush(request,env,user){
+  if(!pushReady(env))return respond({error:'Push notifications are not configured yet.'},503);
+  const sub=await request.json(),endpoint=String(sub?.endpoint||''),p256dh=String(sub?.keys?.p256dh||''),auth=String(sub?.keys?.auth||'');
+  if(!/^https:\/\//.test(endpoint)||!p256dh||!auth)return respond({error:'This device did not provide a valid push subscription.'},400);
+  await ensurePushSchema(env);
+  await env.DB.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth,updated_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,updated_at=CURRENT_TIMESTAMP").bind(user.id,endpoint,p256dh,auth).run();
+  return respond({ok:true});
+}
+async function unsubscribePush(request,env,user){
+  const body=await request.json().catch(()=>({}));
+  await ensurePushSchema(env);
+  if(body.endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(user.id,String(body.endpoint)).run();
+  else await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(user.id).run();
+  return respond({ok:true});
+}
+async function push(env,userId,title,body,url='/'){
+  if(!pushReady(env)||!userId)return;
+  try{
+    await ensurePushSchema(env);
+    const subs=await env.DB.prepare('SELECT id,endpoint,p256dh,auth FROM push_subscriptions WHERE user_id=?').bind(userId).all();
+    if(!subs.results.length)return;
+    webpush.setVapidDetails(env.VAPID_SUBJECT,env.VAPID_PUBLIC_KEY,env.VAPID_PRIVATE_KEY);
+    const payload=JSON.stringify({title,body,url,icon:'/icons/troopcloud-icon-192-v2.png'});
+    await Promise.all(subs.results.map(async sub=>{
+      const log=await env.DB.prepare("INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?, 'sending')").bind(userId,'push',title,body).run();
+      try{
+        const delivered=await webpush.sendNotification({endpoint:sub.endpoint,keys:{p256dh:sub.p256dh,auth:sub.auth}},payload,{TTL:86400});
+        await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(delivered.statusCode>=200&&delivered.statusCode<300?'sent':'failed',log.meta.last_row_id).run();
+      }catch(error){
+        const code=Number(error?.statusCode||0);
+        if(code===404||code===410)await env.DB.prepare('DELETE FROM push_subscriptions WHERE id=?').bind(sub.id).run();
+        await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind('failed',log.meta.last_row_id).run();
+        console.error('Push notification failed',String(error));
+      }
+    }));
+  }catch(error){console.error('Push notification setup failed',String(error));}
+}
+async function pushSupervisors(env,title,body,url='/'){
+  const supervisors=await env.DB.prepare("SELECT id FROM users WHERE role='supervisor' AND status='active'").all();
+  await Promise.all(supervisors.results.map(u=>push(env,u.id,title,body,url)));
+}
+async function pushConfirmedCrew(env,eventId,title,body,url='/',excludeUserId=null){
+  const crew=await env.DB.prepare("SELECT DISTINCT user_id FROM shift_assignments WHERE event_id=? AND status='confirmed'").bind(eventId).all();
+  await Promise.all(crew.results.filter(u=>u.user_id!==excludeUserId).map(u=>push(env,u.user_id,title,body,url)));
+}
+
 async function register(request, env) {
   const body = await request.json(), fields = ['name','surname','mobile','email','password'];
   if (!fields.every(k => typeof body[k] === 'string' && body[k].trim())) return respond({ error: 'Complete every field.' }, 400);
@@ -77,6 +138,7 @@ async function register(request, env) {
     const created=await env.DB.prepare('INSERT INTO users (name,surname,mobile,email,password_hash,password_salt) VALUES (?,?,?,?,?,?)').bind(body.name.trim(),body.surname.trim(),body.mobile.trim(),body.email.trim().toLowerCase(),pass.hash,pass.salt).run();
     await email(env, null, 'New TroopCloud registration', body.name.trim() + ' ' + body.surname.trim() + ' is waiting for approval.', env.SUPERVISOR_EMAIL);
     await email(env, created.meta.last_row_id, 'TroopCloud registration received', 'Thanks for registering. A supervisor will review your profile before you can select event shifts.', body.email.trim().toLowerCase());
+    await pushSupervisors(env,'New staff registration',body.name.trim()+' '+body.surname.trim()+' is waiting for approval.','/');
     return respond({ ok:true, message:'Registration received. A supervisor will approve your account.' }, 201);
   } catch { return respond({ error:'This email address is already registered.' },409); }
 }
@@ -120,25 +182,25 @@ async function join(request,env,user,eventId) {
   if(!role)return respond({error:'This role is unavailable.'},400); if(user.tier<role.tier)return respond({error:'This role requires Tier '+role.tier+'.'},403);
   const count=await env.DB.prepare("SELECT COUNT(*) AS total FROM shift_assignments WHERE role_id=? AND status='confirmed'").bind(role.id).first(); if(count.total>=role.capacity)return respond({error:'That role has filled.'},409);
   try { await env.DB.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,?,?,'requested')").bind(eventId,role.id,user.id).run(); } catch { return respond({error:'You already have an application for this event.'},409); }
-  await email(env,user.id,'Shift request received: '+role.event_title,'Your request for '+role.title+' is awaiting supervisor approval.',user.email); await email(env,null,'New shift request: '+role.event_title,user.name+' '+user.surname+' requested '+role.title+' (Tier '+user.tier+').',env.SUPERVISOR_EMAIL); return respond({ok:true});
+  await email(env,user.id,'Shift request received: '+role.event_title,'Your request for '+role.title+' is awaiting supervisor approval.',user.email); await email(env,null,'New shift request: '+role.event_title,user.name+' '+user.surname+' requested '+role.title+' (Tier '+user.tier+').',env.SUPERVISOR_EMAIL); await pushSupervisors(env,'New shift request: '+role.event_title,user.name+' '+user.surname+' requested '+role.title+'.','/'); return respond({ok:true});
 }
 async function cancel(request,env,user,eventId) {
   const body=await request.json(), assignment=await env.DB.prepare("SELECT a.id,e.title,r.title role_title FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.event_id=? AND a.user_id=? AND a.status IN ('requested','confirmed')").bind(eventId,user.id).first();
-  if(!assignment)return respond({error:'No active shift found.'},404); const reason=String(body.reason||'').slice(0,500); await env.DB.prepare("UPDATE shift_assignments SET status='cancelled',cancel_reason=? WHERE id=?").bind(reason,assignment.id).run(); await email(env,null,'Shift cancelled: '+assignment.title,user.name+' '+user.surname+' cancelled '+assignment.role_title+'. Reason: '+(reason||'Not provided'),env.SUPERVISOR_EMAIL); return respond({ok:true});
+  if(!assignment)return respond({error:'No active shift found.'},404); const reason=String(body.reason||'').slice(0,500); await env.DB.prepare("UPDATE shift_assignments SET status='cancelled',cancel_reason=? WHERE id=?").bind(reason,assignment.id).run(); await email(env,null,'Shift cancelled: '+assignment.title,user.name+' '+user.surname+' cancelled '+assignment.role_title+'. Reason: '+(reason||'Not provided'),env.SUPERVISOR_EMAIL); await pushSupervisors(env,'Shift cancelled: '+assignment.title,user.name+' cancelled '+assignment.role_title+'.','/'); return respond({ok:true});
 }
 async function member(env,eventId,userId){return env.DB.prepare("SELECT 1 FROM shift_assignments WHERE event_id=? AND user_id=? AND status='confirmed'").bind(eventId,userId).first();}
 async function messages(env,user,eventId){if(!await member(env,eventId,user.id))return respond({error:'Join this event to view its group.'},403);const result=await env.DB.prepare("SELECT m.id,m.body,m.created_at,u.name,u.surname FROM event_messages m JOIN users u ON u.id=m.user_id WHERE m.event_id=? ORDER BY m.created_at").bind(eventId).all();return respond({messages:result.results});}
-async function message(request,env,user,eventId){if(!await member(env,eventId,user.id))return respond({error:'Join this event to post.'},403);const body=await request.json(), text=String(body.body||'').trim();if(!text)return respond({error:'Write a message first.'},400);await env.DB.prepare("INSERT INTO event_messages (event_id,user_id,body) VALUES (?,?,?)").bind(eventId,user.id,text.slice(0,1000)).run();return respond({ok:true});}
+async function message(request,env,user,eventId){if(!await member(env,eventId,user.id))return respond({error:'Join this event to post.'},403);const body=await request.json(), text=String(body.body||'').trim();if(!text)return respond({error:'Write a message first.'},400);await env.DB.prepare("INSERT INTO event_messages (event_id,user_id,body) VALUES (?,?,?)").bind(eventId,user.id,text.slice(0,1000)).run();const event=await env.DB.prepare('SELECT title FROM events WHERE id=?').bind(eventId).first();await pushConfirmedCrew(env,eventId,'New crew message: '+(event?.title||'TroopCloud'),user.name+': '+text.slice(0,110),'/',user.id);return respond({ok:true});}
 async function crew(env,user,eventId){if(!await member(env,eventId,user.id)&&user.role!=='supervisor')return respond({error:'Join this event to view its crew.'},403);const result=await env.DB.prepare("SELECT u.id,u.name,u.surname,u.tier,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id WHERE a.event_id=? AND a.status='confirmed'").bind(eventId).all();return respond({crew:result.results});}
 async function peer(request,env,user,eventId){const body=await request.json(),event=await env.DB.prepare("SELECT status FROM events WHERE id=?").bind(eventId).first();if(!event||event.status!=='completed')return respond({error:'Peer feedback opens when an event is completed.'},400);if(!await member(env,eventId,user.id)||!await member(env,eventId,body.toUserId))return respond({error:'Feedback is limited to crew who worked this event.'},403);if(Number(body.toUserId)===user.id||!['trooper','needs_support'].includes(body.kind))return respond({error:'Choose a valid co-worker and feedback type.'},400);await env.DB.prepare("INSERT OR REPLACE INTO peer_feedback (event_id,from_user_id,to_user_id,kind) VALUES (?,?,?,?)").bind(eventId,user.id,body.toUserId,body.kind).run();return respond({ok:true});}
 async function pending(env){const result=await env.DB.prepare("SELECT id,name,surname,mobile,email,created_at FROM users WHERE status='pending' ORDER BY created_at").all();return respond({users:result.results});}
-async function approve(env,id){const user=await env.DB.prepare("SELECT * FROM users WHERE id=? AND status='pending'").bind(id).first();if(!user)return respond({error:'Staff member not found.'},404);await env.DB.prepare("UPDATE users SET status='active' WHERE id=?").bind(id).run();await email(env,user.id,'Your TroopCloud account is approved','You can now sign in and select available event roles.',user.email);return respond({ok:true});}
+async function approve(env,id){const user=await env.DB.prepare("SELECT * FROM users WHERE id=? AND status='pending'").bind(id).first();if(!user)return respond({error:'Staff member not found.'},404);await env.DB.prepare("UPDATE users SET status='active' WHERE id=?").bind(id).run();await email(env,user.id,'Your TroopCloud account is approved','You can now sign in and select available event roles.',user.email);await push(env,user.id,'Your TroopCloud account is approved','You can now sign in and select available event roles.','/');return respond({ok:true});}
 async function staffDirectory(env){const result=await env.DB.prepare("SELECT u.id,u.name,u.surname,u.email,u.mobile,u.role,u.status,u.tier,u.region,u.has_transport,u.profile_completed,u.created_at,COUNT(DISTINCT a.id) shifts,ROUND(AVG((r.attendance+r.readiness+r.service)/3.0),1) rating FROM users u LEFT JOIN shift_assignments a ON a.user_id=u.id AND a.status='confirmed' LEFT JOIN supervisor_ratings r ON r.staff_user_id=u.id WHERE u.role='staff' GROUP BY u.id ORDER BY u.status,u.name,u.surname").all();return respond({staff:result.results});}
 async function staffStatus(request,env,id){const body=await request.json(),status=body.status;if(!['active','disabled'].includes(status))return respond({error:'Choose a valid account status.'},400);const staff=await env.DB.prepare("SELECT id,email,name FROM users WHERE id=? AND role='staff'").bind(id).first();if(!staff)return respond({error:'Staff member not found.'},404);await env.DB.prepare('UPDATE users SET status=? WHERE id=?').bind(status,id).run();if(status==='active')await email(env,id,'Your TroopCloud access is active','Your account has been activated. You can sign in and select available shifts.',staff.email);return respond({ok:true});}
-async function staffTier(request,env,id){const body=await request.json(),tier=Number(body.tier);if(![1,2,3].includes(tier))return respond({error:'Tier must be 1, 2 or 3.'},400);const staff=await env.DB.prepare("SELECT id,email FROM users WHERE id=? AND role='staff'").bind(id).first();if(!staff)return respond({error:'Staff member not found.'},404);await env.DB.prepare('UPDATE users SET tier=? WHERE id=?').bind(tier,id).run();await email(env,id,'Your TroopCloud tier was updated','A supervisor updated your role eligibility to Tier '+tier+'.',staff.email);return respond({ok:true});}
+async function staffTier(request,env,id){const body=await request.json(),tier=Number(body.tier);if(![1,2,3].includes(tier))return respond({error:'Tier must be 1, 2 or 3.'},400);const staff=await env.DB.prepare("SELECT id,email FROM users WHERE id=? AND role='staff'").bind(id).first();if(!staff)return respond({error:'Staff member not found.'},404);await env.DB.prepare('UPDATE users SET tier=? WHERE id=?').bind(tier,id).run();await email(env,id,'Your TroopCloud tier was updated','A supervisor updated your role eligibility to Tier '+tier+'.',staff.email);await push(env,id,'Your TroopCloud tier was updated','A supervisor updated your role eligibility to Tier '+tier+'.','/');return respond({ok:true});}
 async function roster(env,eventId){const event=await env.DB.prepare('SELECT e.id,e.title,e.venue,e.starts_at,e.status,s.name supervisor_name,s.surname supervisor_surname FROM events e LEFT JOIN users s ON s.id=e.supervisor_id WHERE e.id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);const crew=await env.DB.prepare("SELECT a.id,a.status,a.created_at,u.id user_id,u.name,u.surname,u.email,u.mobile,u.tier,r.id role_id,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id WHERE a.event_id=? ORDER BY CASE a.status WHEN 'requested' THEN 0 WHEN 'confirmed' THEN 1 ELSE 2 END,r.tier DESC,a.created_at ASC").bind(eventId).all();return respond({event,crew:crew.results});}
-async function approveAssignment(env,id){const assignment=await env.DB.prepare("SELECT a.id,a.role_id,a.user_id,a.status,u.email,u.name,r.title role_title,r.tier,r.capacity,e.title event_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id JOIN events e ON e.id=a.event_id WHERE a.id=?").bind(id).first();if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);const member=await env.DB.prepare('SELECT tier,status FROM users WHERE id=?').bind(assignment.user_id).first();if(member.status!=='active'||member.tier<assignment.tier)return respond({error:'This staff member no longer qualifies for this role.'},400);const count=await env.DB.prepare("SELECT COUNT(*) total FROM shift_assignments WHERE role_id=? AND status='confirmed'").bind(assignment.role_id).first();if(count.total>=assignment.capacity)return respond({error:'This role is already full.'},409);await env.DB.prepare("UPDATE shift_assignments SET status='confirmed' WHERE id=?").bind(id).run();await email(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You are confirmed as '+assignment.role_title+'.',assignment.email);return respond({ok:true});}
-async function declineAssignment(env,id){const assignment=await env.DB.prepare("SELECT a.id,a.status,a.user_id,u.email,e.title event_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN events e ON e.id=a.event_id WHERE a.id=?").bind(id).first();if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);await env.DB.prepare("UPDATE shift_assignments SET status='declined' WHERE id=?").bind(id).run();await email(env,assignment.user_id,'Shift request update: '+assignment.event_title,'Your shift request was not selected for this event.',assignment.email);return respond({ok:true});}
+async function approveAssignment(env,id){const assignment=await env.DB.prepare("SELECT a.id,a.role_id,a.user_id,a.status,u.email,u.name,r.title role_title,r.tier,r.capacity,e.title event_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id JOIN events e ON e.id=a.event_id WHERE a.id=?").bind(id).first();if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);const member=await env.DB.prepare('SELECT tier,status FROM users WHERE id=?').bind(assignment.user_id).first();if(member.status!=='active'||member.tier<assignment.tier)return respond({error:'This staff member no longer qualifies for this role.'},400);const count=await env.DB.prepare("SELECT COUNT(*) total FROM shift_assignments WHERE role_id=? AND status='confirmed'").bind(assignment.role_id).first();if(count.total>=assignment.capacity)return respond({error:'This role is already full.'},409);await env.DB.prepare("UPDATE shift_assignments SET status='confirmed' WHERE id=?").bind(id).run();await email(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You are confirmed as '+assignment.role_title+'.',assignment.email);await push(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You are confirmed as '+assignment.role_title+'.','/');return respond({ok:true});}
+async function declineAssignment(env,id){const assignment=await env.DB.prepare("SELECT a.id,a.status,a.user_id,u.email,e.title event_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN events e ON e.id=a.event_id WHERE a.id=?").bind(id).first();if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);await env.DB.prepare("UPDATE shift_assignments SET status='declined' WHERE id=?").bind(id).run();await email(env,assignment.user_id,'Shift request update: '+assignment.event_title,'Your shift request was not selected for this event.',assignment.email);await push(env,assignment.user_id,'Shift request update: '+assignment.event_title,'Your shift request was not selected for this event.','/');return respond({ok:true});}
 async function assignSupervisor(env,user,eventId){const event=await env.DB.prepare('SELECT id FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);await env.DB.prepare('UPDATE events SET supervisor_id=? WHERE id=?').bind(user.id,eventId).run();return respond({ok:true});}
 async function updateEvent(request,env,eventId){const body=await request.json();if(!body.title||!body.venue||!body.startsAt)return respond({error:'Event title, venue and date are required.'},400);const event=await env.DB.prepare('SELECT id FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);await env.DB.prepare('UPDATE events SET title=?,venue=?,starts_at=? WHERE id=?').bind(String(body.title).trim(),String(body.venue).trim(),body.startsAt,eventId).run();return respond({ok:true});}
 async function eventStatus(request,env,eventId){const body=await request.json(),status=body.status;if(!['open','closed','cancelled'].includes(status))return respond({error:'Choose a valid event status.'},400);const event=await env.DB.prepare('SELECT id FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);await env.DB.prepare('UPDATE events SET status=? WHERE id=?').bind(status,eventId).run();return respond({ok:true});}

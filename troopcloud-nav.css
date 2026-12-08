@@ -1,0 +1,4 @@
+/* Centred navigation rail and cloud-led notification control. */
+.bottom{padding-left:max(34px,calc((100vw - 900px)/2 + 26px))!important;padding-right:max(34px,calc((100vw - 900px)/2 + 26px))!important}.bottom button{flex:0 1 86px}.bottom button span{transition:transform .18s ease}.bottom button:active span{transform:scale(.9)}
+#profilePush{gap:9px}#profilePush::before{content:'';width:23px;height:17px;display:inline-block;background:#7cd9ff;-webkit-mask:url('/icons/troopcloud-cloud-vector.svg') center/contain no-repeat;mask:url('/icons/troopcloud-cloud-vector.svg') center/contain no-repeat;filter:drop-shadow(0 3px 5px rgba(0,100,220,.3))}
+@media(max-width:680px){.bottom{padding-left:27px!important;padding-right:27px!important;gap:4px!important;justify-content:space-between!important}.bottom button{flex:0 1 64px!important;min-width:0!important}.bottom button span{font-size:19px!important}}

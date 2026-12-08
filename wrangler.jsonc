@@ -12,5 +12,13 @@
   "r2_buckets": [
     { "binding": "DOCUMENTS", "bucket_name": "troopcloud-secure-documents" }
   ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "EVENT_CHAT", "class_name": "EventChatRoom" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["EventChatRoom"] }
+  ],
   "triggers": { "crons": ["0 2 * * *"] }
 }

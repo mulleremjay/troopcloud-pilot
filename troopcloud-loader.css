@@ -2,10 +2,10 @@
 .splash-cloud{filter:drop-shadow(0 14px 26px rgba(0,20,74,.2))}
 .cloud-fill{background:#025cfd;mix-blend-mode:normal;filter:none;will-change:opacity}
 .cloud-left,.cloud-centre,.cloud-right{animation-duration:4.6s;animation-timing-function:cubic-bezier(.45,0,.2,1);animation-iteration-count:1;animation-fill-mode:forwards}
-.cloud-left{clip-path:polygon(0 28%,35% 28%,35% 100%,0 100%);animation-name:cloudLeftFade}
-.cloud-centre{clip-path:polygon(25% 48%,75% 48%,75% 100%,25% 100%);animation-name:cloudCentreFade}
-.cloud-right{clip-path:polygon(65% 28%,100% 28%,100% 100%,65% 100%);animation-name:cloudRightFade}
+.cloud-left{-webkit-mask:url('/icons/troopcloud-cloud-left-mask.svg') center/contain no-repeat;mask:url('/icons/troopcloud-cloud-left-mask.svg') center/contain no-repeat;clip-path:none;animation-name:cloudLeftFade}
+.cloud-centre{-webkit-mask:url('/icons/troopcloud-cloud-centre-mask.svg') center/contain no-repeat;mask:url('/icons/troopcloud-cloud-centre-mask.svg') center/contain no-repeat;clip-path:none;animation-name:cloudCentreFade}
+.cloud-right{-webkit-mask:url('/icons/troopcloud-cloud-right-mask.svg') center/contain no-repeat;mask:url('/icons/troopcloud-cloud-right-mask.svg') center/contain no-repeat;clip-path:none;animation-name:cloudRightFade}
 @keyframes cloudLeftFade{0%,7%{opacity:0}19%{opacity:.2}32%{opacity:.72}40%,100%{opacity:1}}
 @keyframes cloudCentreFade{0%,27%{opacity:0}39%{opacity:.2}55%{opacity:.72}63%,100%{opacity:1}}
 @keyframes cloudRightFade{0%,51%{opacity:0}63%{opacity:.2}79%{opacity:.72}87%,100%{opacity:1}}
-@media(prefers-reduced-motion:reduce){.cloud-left,.cloud-centre,.cloud-right{animation:none;opacity:1}.cloud-left{clip-path:polygon(0 28%,35% 28%,35% 100%,0 100%)}.cloud-centre{clip-path:polygon(25% 48%,75% 48%,75% 100%,25% 100%)}.cloud-right{clip-path:polygon(65% 28%,100% 28%,100% 100%,65% 100%)}}
+@media(prefers-reduced-motion:reduce){.cloud-left,.cloud-centre,.cloud-right{animation:none;opacity:1}}

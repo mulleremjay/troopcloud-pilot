@@ -12,7 +12,7 @@ const staticFiles = [
   'troopcloud-live.css', 'troopcloud-chat.css', 'troopcloud-nav.css',
   'troopcloud-event-day.css', 'troopcloud-event-day.js',
   'troopcloud-supervisor-polish.css', 'troopcloud-supervisor-polish.js',
-  'troopcloud-logo.webp', 'troopcloud-logo-transparent.png'
+  'troopcloud-logo.webp', 'troopcloud-logo-transparent.png', '_headers'
 ];
 const staticDirectories = ['icons'];
 

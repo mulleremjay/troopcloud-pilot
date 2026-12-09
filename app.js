@@ -7,7 +7,7 @@ const resetScroll=()=>{window.scrollTo(0,0);document.documentElement.scrollTop=0
 if('scrollRestoration' in history)history.scrollRestoration='manual';
 resetScroll();
 const splashStarted=performance.now();
-function finishBoot(){const splash=document.querySelector('#splash');if(!splash)return;setTimeout(()=>{splash.classList.add('splash-out');setTimeout(()=>{splash.remove();resetScroll();requestAnimationFrame(resetScroll);setTimeout(resetScroll,180)},360)},Math.max(0,4600-(performance.now()-splashStarted)))}
+function finishBoot(){const splash=document.querySelector('#splash');if(!splash)return;setTimeout(()=>{splash.classList.add('splash-out');setTimeout(()=>{splash.remove();resetScroll();requestAnimationFrame(resetScroll);setTimeout(resetScroll,180)},360)},Math.max(0,2000-(performance.now()-splashStarted)))}
 window.addEventListener('pageshow',()=>{resetScroll();setTimeout(resetScroll,140)});
 const installedApp=()=>window.matchMedia('(display-mode: standalone)').matches||window.navigator.standalone===true;
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();pwaPrompt=event});

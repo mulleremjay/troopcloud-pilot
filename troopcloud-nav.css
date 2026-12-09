@@ -61,3 +61,10 @@
 @media(max-width:680px){
   .bottom{height:max(70px,calc(env(safe-area-inset-bottom) + 60px))!important}
 }
+
+/* Centre the mobile icon row within the bar; keep its original safe-area height. */
+@media(max-width:680px){
+  .bottom{height:max(76px,calc(env(safe-area-inset-bottom) + 64px))!important;align-items:center!important;padding-top:0!important}
+  .bottom button{height:48px;min-height:48px!important;align-self:center!important;margin:0!important;transform:translateY(6px)!important}
+  .notice:not(.show){bottom:calc(14px + env(safe-area-inset-bottom))!important}
+}

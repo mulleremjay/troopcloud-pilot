@@ -47,3 +47,8 @@
   .bottom button{max-width:none!important;transform:none!important}
   .notice:not(.show){bottom:calc(26px + env(safe-area-inset-bottom))!important}
 }
+
+@media(max-width:680px){
+  .bottom button[data-view="shifts"],
+  .bottom button[data-view="supervisor"]{transform:none!important}
+}

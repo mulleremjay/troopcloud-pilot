@@ -1,4 +1,4 @@
-const CACHE='troopcloud-shell-v40';
+const CACHE='troopcloud-shell-v41';
 const APP_SHELL=['/','/index.html','/troopcloud.bundle.css','/app.js','/troopcloud-events.js','/troopcloud-fixes.js','/troopcloud-logo.webp','/manifest.webmanifest?v=2','/icons/troopcloud-icon-v2.svg','/icons/troopcloud-icon-192-v2.png','/icons/troopcloud-icon-512-v2.png','/icons/troopcloud-cloud-vector.svg','/icons/troopcloud-cloud-left-mask.svg','/icons/troopcloud-cloud-centre-mask.svg','/icons/troopcloud-cloud-right-mask.svg','/offline.html'];
 const withTimeout=(promise,ms)=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('timeout')),ms);promise.then(value=>{clearTimeout(timer);resolve(value)},error=>{clearTimeout(timer);reject(error)})});
 

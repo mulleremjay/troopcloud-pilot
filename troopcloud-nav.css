@@ -30,3 +30,20 @@
   .bottom button[data-view="notifications"],
   .bottom button[data-view="about"]{grid-column:5}
 }
+
+/* Five even navigation positions, with the idle updates cloud blending into the bar. */
+.bottom{display:grid!important;grid-template-columns:repeat(5,minmax(0,1fr));align-items:center;justify-items:center;gap:0!important}
+.bottom button{grid-row:1;width:100%;max-width:104px!important;justify-self:center}
+.bottom button[data-view="home"]{grid-column:1}
+.bottom button[data-view="shifts"]{grid-column:2}
+.bottom button[data-view="supervisor"]{grid-column:4}
+.bottom button[data-view="notifications"],
+.bottom button[data-view="about"]{grid-column:5}
+.notice:not(.show){display:grid;place-items:center;width:30px;min-height:0;height:24px;padding:0!important;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;backdrop-filter:none!important;bottom:29px!important;transform:translateX(-50%)!important;pointer-events:none}
+.notice:not(.show)::before{width:28px;height:21px;flex:0 0 28px;margin:0;filter:drop-shadow(0 3px 6px rgba(44,132,255,.3))}
+.notice:not(.show)::after{display:none}
+@media(max-width:680px){
+  .bottom{grid-template-columns:repeat(5,minmax(0,1fr));padding-left:16px!important;padding-right:16px!important}
+  .bottom button{max-width:none!important;transform:none!important}
+  .notice:not(.show){bottom:calc(26px + env(safe-area-inset-bottom))!important}
+}

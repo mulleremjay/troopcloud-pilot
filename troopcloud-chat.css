@@ -84,3 +84,15 @@
   .profile-page + .brand-footer>div{display:flex;align-items:center;min-height:42px}
   .pilot-app:has(.profile-page){padding-bottom:calc(88px + env(safe-area-inset-bottom))!important}
 }
+
+/* Use the same compact footer rhythm across the workspace. */
+.brand-footer{max-width:640px;margin:24px auto 10px;padding:15px 0 8px;gap:12px;align-items:center}
+.brand-footer img{width:112px;padding:4px 6px;border-radius:8px}
+.brand-footer b{font-size:13px}
+@media(max-width:680px){
+  .brand-footer{margin:18px auto 8px;padding:13px 0 7px;gap:10px;align-items:center}
+  .brand-footer>div{display:flex;align-items:center;min-height:42px}
+  .brand-footer img{width:94px}
+  .brand-footer b{font-size:12px}
+  .pilot-app{padding-bottom:calc(88px + env(safe-area-inset-bottom))!important}
+}

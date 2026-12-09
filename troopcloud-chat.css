@@ -78,3 +78,9 @@
   .profile-page + .brand-footer img{width:94px}
   .profile-page + .brand-footer b{font-size:12px}
 }
+
+@media(max-width:680px){
+  .profile-page + .brand-footer{align-items:center}
+  .profile-page + .brand-footer>div{display:flex;align-items:center;min-height:42px}
+  .pilot-app:has(.profile-page){padding-bottom:calc(88px + env(safe-area-inset-bottom))!important}
+}

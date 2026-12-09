@@ -7,7 +7,7 @@ const read=path=>readFileSync(path,'utf8');
 if(!existsSync(join(publicDir,'index.html')))fail('public/index.html was not prepared');
 
 const index=read(join(publicDir,'index.html'));
-const references=[...index.matchAll(/(?:src|href)="([^"]+)"/g)].map(match=>match[1].split('?')[0].replace(/^\\//,'')).filter(path=>path&&path!=='/'&&!/^https?:/.test(path));
+const references=[...index.matchAll(/(?:src|href)="([^"]+)"/g)].map(match=>{const path=match[1].split('?')[0];return path.startsWith('/')?path.slice(1):path}).filter(path=>path&&path!=='/'&&!/^https?:/.test(path));
 for(const path of references)if(!existsSync(join(publicDir,path)))fail('index.html references missing asset '+path);
 
 for(const path of references.filter(path=>path.endsWith('.js'))){

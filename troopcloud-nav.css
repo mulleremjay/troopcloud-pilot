@@ -76,3 +76,11 @@
   .bottom button[data-view="notifications"],
   .bottom button[data-view="about"]{transform:translateY(6px)!important}
 }
+
+/* Safari browser mode: reserve the live browser-toolbar space without changing the installed app. */
+@media(max-width:680px){
+  html.tc-browser-mode .bottom{bottom:calc(var(--tc-browser-bottom,0px) + env(safe-area-inset-bottom))!important}
+  html.tc-browser-mode .notice:not(.show){bottom:calc(var(--tc-browser-bottom,0px) + 14px + env(safe-area-inset-bottom))!important}
+  html.tc-browser-mode .notice.show{bottom:calc(var(--tc-browser-bottom,0px) + 82px + env(safe-area-inset-bottom))!important}
+  html.tc-browser-mode .pilot-app{padding-bottom:max(calc(142px + var(--tc-browser-bottom,0px)),calc(env(safe-area-inset-bottom) + 102px + var(--tc-browser-bottom,0px)))!important}
+}

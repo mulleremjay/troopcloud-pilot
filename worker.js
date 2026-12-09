@@ -400,19 +400,21 @@ async function login(request, env) {
   if (!matches) return respond({ error:'Incorrect email or password.'+(attemptsRemaining===null?'':' '+attemptsRemaining+' '+(attemptsRemaining===1?'attempt':'attempts')+' remaining before a 15-minute lock.') },401);
   if (user.status === 'pending') return respond({ error:'Your registration is awaiting supervisor approval.' },403);
   if (user.status !== 'active') return respond({ error:'This account is unavailable.' },403);
-  const previous=await me(request,env);
-  if(previous){
-    await ensurePushSchema(env);
-    const endpoint=String(body.pushEndpoint||'');
-    if(endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(previous.id,endpoint).run();
-    else await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(previous.id).run();
-    const oldToken=cookie(request,'tc_session');
-    if(oldToken)await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await tokenHash(oldToken)).run();
-  }
+  try{
+    const previous=await me(request,env);
+    if(previous){
+      await ensurePushSchema(env);
+      const endpoint=String(body.pushEndpoint||'');
+      if(endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(previous.id,endpoint).run();
+      else await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(previous.id).run();
+      const oldToken=cookie(request,'tc_session');
+      if(oldToken)await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await tokenHash(oldToken)).run();
+    }
+  }catch(error){console.error('Previous session cleanup failed',String(error));}
   // Only a hash of the session token is stored, so a database leak cannot be replayed as logins.
   const token = crypto.randomUUID() + crypto.randomUUID(), expires = new Date(Date.now()+1209600000).toISOString();
   await env.DB.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)').bind(await tokenHash(token),user.id,expires).run();
-  await env.DB.prepare('DELETE FROM rate_limits WHERE key=?').bind('login-email:'+emailAddress).run();
+  try{await env.DB.prepare('DELETE FROM rate_limits WHERE key=?').bind('login-email:'+emailAddress).run();}catch(error){console.error('Could not clear login attempts',String(error));}
   return respond({ user:clean(user) },200,{ 'Set-Cookie':'tc_session='+token+'; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=1209600' });
 }
 async function logout(request,env) {

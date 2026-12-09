@@ -390,7 +390,7 @@ async function setup(request, env) {
 
 async function login(request, env) {
   const body = await request.json(), emailAddress = String(body.email || '').trim().toLowerCase().slice(0, 254), password = String(body.password || '');
-  const limitedByIp=await tooMany(env, request, 'login-ip', 20, 300),limitedByEmail=await tooMany(env, request, 'login-email', 8, 900, emailAddress);if(limitedByIp||limitedByEmail)return tooManyResponse();const attemptsRemaining=await loginAttemptsRemaining(env,emailAddress);
+  const limited=await tooMany(env, request, 'login-ip', 20, 300)||await tooMany(env, request, 'login-email', 8, 900, emailAddress);if(limited)return tooManyResponse();const attemptsRemaining=await loginAttemptsRemaining(env,emailAddress);
   if (password.length > 200) return respond({ error:'Incorrect email or password.' },401);
   const user = await env.DB.prepare('SELECT * FROM users WHERE email=?').bind(emailAddress).first();
   // Unknown emails still pay the hashing cost so response time does not reveal which accounts exist.

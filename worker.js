@@ -169,7 +169,7 @@ async function tooMany(env, request, bucket, max, windowSeconds, extra = '') {
     return false;
   }
 }
-function tooManyResponse() { return respond({ error: 'Too many attempts. Please wait a few minutes and try again.' }, 429, { 'Retry-After': '300' }); }
+function tooManyResponse() { return respond({ error: 'Too many attempts. Please wait a few minutes and try again.' }, 429, { 'Retry-After': '300' }); }\nasync function loginAttemptsRemaining(env,emailAddress){try{const row=await env.DB.prepare('SELECT hits,window FROM rate_limits WHERE key=?').bind('login-email:'+(emailAddress||'unknown')).first(),currentWindow=Math.floor(Date.now()/1000/900),hits=row&&Number(row.window)===currentWindow?Number(row.hits):0;return Math.max(0,8-hits);}catch(error){console.error('Could not read remaining login attempts',String(error));return null;}}
 
 // ---------- Background work ----------
 // Sends the work after the response when a request context exists (so users never wait for
@@ -389,12 +389,12 @@ async function setup(request, env) {
 
 async function login(request, env) {
   const body = await request.json(), emailAddress = String(body.email || '').trim().toLowerCase().slice(0, 254), password = String(body.password || '');
-  if (await tooMany(env, request, 'login-ip', 20, 300) || await tooMany(env, request, 'login-email', 8, 900, emailAddress)) return tooManyResponse();
+  const limitedByIp=await tooMany(env, request, 'login-ip', 20, 300),limitedByEmail=await tooMany(env, request, 'login-email', 8, 900, emailAddress);if(limitedByIp||limitedByEmail)return tooManyResponse();const attemptsRemaining=await loginAttemptsRemaining(env,emailAddress);
   if (password.length > 200) return respond({ error:'Incorrect email or password.' },401);
   const user = await env.DB.prepare('SELECT * FROM users WHERE email=?').bind(emailAddress).first();
   // Unknown emails still pay the hashing cost so response time does not reveal which accounts exist.
   const matches = user ? await passwordMatch(password, user.password_salt, user.password_hash) : (await passwordHash(password, DUMMY_SALT), false);
-  if (!matches) return respond({ error:'Incorrect email or password.' },401);
+  if (!matches) return respond({ error:'Incorrect email or password.'+(attemptsRemaining===null?'':' '+attemptsRemaining+' '+(attemptsRemaining===1?'attempt':'attempts')+' remaining before a 15-minute lock.') },401);
   if (user.status === 'pending') return respond({ error:'Your registration is awaiting supervisor approval.' },403);
   if (user.status !== 'active') return respond({ error:'This account is unavailable.' },403);
   const previous=await me(request,env);

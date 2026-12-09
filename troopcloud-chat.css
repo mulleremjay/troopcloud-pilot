@@ -57,3 +57,13 @@
   .profile-page .profile-performance{padding-top:14px}
   .profile-performance .profile-section-head{margin-top:-1px}
 }
+
+/* Align the performance state with the main Ratings & recognition title. */
+.profile-page .profile-performance{padding-top:16px}
+.profile-performance .profile-section-head{align-items:flex-end}
+.profile-performance .profile-section-head .mood{align-self:flex-end;margin-bottom:0;white-space:nowrap}
+@media(max-width:680px){
+  .profile-page .profile-performance{padding-top:14px}
+  .profile-performance .profile-section-head{align-items:flex-end}
+  .profile-performance .profile-section-head .mood{align-self:flex-end;margin-bottom:0}
+}

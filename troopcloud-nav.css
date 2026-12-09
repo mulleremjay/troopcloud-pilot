@@ -6,3 +6,27 @@
 .notice{bottom:88px!important;display:flex;align-items:center;gap:11px;max-width:min(440px,calc(100vw - 32px));min-height:52px;padding:13px 17px 14px 15px!important;border:1px solid rgba(105,213,255,.38)!important;border-radius:17px!important;background:linear-gradient(120deg,rgba(13,49,82,.98),rgba(15,34,65,.98))!important;box-shadow:0 18px 45px rgba(0,7,25,.48),inset 0 1px rgba(255,255,255,.08)!important;backdrop-filter:blur(18px);font-weight:700;line-height:1.35}.notice::before{content:'';width:28px;height:21px;flex:0 0 28px;background:linear-gradient(135deg,#72f0d0,#4095ff);-webkit-mask:url('/icons/troopcloud-cloud-vector.svg') center/contain no-repeat;mask:url('/icons/troopcloud-cloud-vector.svg') center/contain no-repeat;filter:drop-shadow(0 4px 8px rgba(53,154,255,.4))}.notice::after{content:'';position:absolute;left:15px;right:15px;bottom:6px;height:2px;border-radius:99px;background:linear-gradient(90deg,#65e4cd,#4b9aff);transform-origin:left;animation:noticeProgress 3.45s linear both}.notice:not(.show)::after{animation-play-state:paused;transform:scaleX(0)}@keyframes noticeProgress{from{transform:scaleX(1)}to{transform:scaleX(0)}}@media(max-width:680px){.notice{bottom:calc(94px + env(safe-area-inset-bottom))!important;max-width:calc(100vw - 28px);min-height:50px;padding:12px 15px 13px 14px!important;font-size:12px}.notice::before{width:25px;height:19px;flex-basis:25px}}
 .bottom button .nav-icon{display:grid;place-items:center;width:23px;height:23px;color:currentColor}.bottom button .nav-icon svg{width:100%;height:100%;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.bottom button[data-view="home"] .nav-icon svg{stroke-width:2}.bottom button.active .nav-icon{filter:drop-shadow(0 3px 7px rgba(103,235,208,.28))}@media(max-width:680px){.bottom button .nav-icon{width:21px;height:21px}}
 @media(max-width:680px){.notice{bottom:calc(82px + env(safe-area-inset-bottom))!important}.bottom{padding-left:20px!important;padding-right:20px!important;gap:0!important}.bottom button{flex:1 1 0!important;max-width:78px!important;min-width:0!important}.bottom button[data-view="shifts"]{transform:translateX(-18px)}.bottom button[data-view="supervisor"]{transform:translateX(18px)}}
+
+/* Desktop rail: reserve the raised Updates cloud its own centre bay. */
+@media (min-width:681px){
+  .bottom{
+    display:grid!important;
+    grid-template-columns:repeat(5,minmax(86px,1fr));
+    align-items:center;
+    justify-items:center;
+    gap:0!important;
+    padding-left:24px!important;
+    padding-right:24px!important;
+  }
+  .bottom button{
+    grid-row:1;
+    width:100%;
+    max-width:104px!important;
+    justify-self:center;
+  }
+  .bottom button[data-view="home"]{grid-column:1}
+  .bottom button[data-view="shifts"]{grid-column:2}
+  .bottom button[data-view="supervisor"]{grid-column:4}
+  .bottom button[data-view="notifications"],
+  .bottom button[data-view="about"]{grid-column:5}
+}

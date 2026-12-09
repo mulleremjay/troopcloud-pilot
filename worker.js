@@ -169,7 +169,8 @@ async function tooMany(env, request, bucket, max, windowSeconds, extra = '') {
     return false;
   }
 }
-function tooManyResponse() { return respond({ error: 'Too many attempts. Please wait a few minutes and try again.' }, 429, { 'Retry-After': '300' }); }\nasync function loginAttemptsRemaining(env,emailAddress){try{const row=await env.DB.prepare('SELECT hits,window FROM rate_limits WHERE key=?').bind('login-email:'+(emailAddress||'unknown')).first(),currentWindow=Math.floor(Date.now()/1000/900),hits=row&&Number(row.window)===currentWindow?Number(row.hits):0;return Math.max(0,8-hits);}catch(error){console.error('Could not read remaining login attempts',String(error));return null;}}
+function tooManyResponse() { return respond({ error: 'Too many attempts. Please wait a few minutes and try again.' }, 429, { 'Retry-After': '300' }); }
+async function loginAttemptsRemaining(env,emailAddress){try{const row=await env.DB.prepare('SELECT hits,window FROM rate_limits WHERE key=?').bind('login-email:'+(emailAddress||'unknown')).first(),currentWindow=Math.floor(Date.now()/1000/900),hits=row&&Number(row.window)===currentWindow?Number(row.hits):0;return Math.max(0,8-hits);}catch(error){console.error('Could not read remaining login attempts',String(error));return null;}}
 
 // ---------- Background work ----------
 // Sends the work after the response when a request context exists (so users never wait for

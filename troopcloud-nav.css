@@ -77,14 +77,15 @@
   .bottom button[data-view="about"]{transform:translateY(6px)!important}
 }
 
-/* Safari browser mode: extend the navigation surface through Safari's own control area. */
+/* Safari browser mode: retain the slim rail while content continues beneath Safari's floating controls. */
 @media(max-width:680px){
+  html.tc-browser-mode{background:#061327;color-scheme:dark}
+  html.tc-browser-mode body{min-height:100vh}
   html.tc-browser-mode .bottom{
-    bottom:0!important;
-    height:calc(76px + var(--tc-browser-bottom,0px) + env(safe-area-inset-bottom))!important;
-    min-height:calc(76px + var(--tc-browser-bottom,0px) + env(safe-area-inset-bottom))!important;
-    box-sizing:border-box!important;
-    padding-bottom:calc(var(--tc-browser-bottom,0px) + env(safe-area-inset-bottom))!important
+    bottom:calc(var(--tc-browser-bottom,0px) + env(safe-area-inset-bottom))!important;
+    height:max(76px,calc(env(safe-area-inset-bottom) + 64px))!important;
+    min-height:max(76px,calc(env(safe-area-inset-bottom) + 64px))!important;
+    padding-bottom:0!important
   }
   html.tc-browser-mode .notice:not(.show){bottom:calc(var(--tc-browser-bottom,0px) + 14px + env(safe-area-inset-bottom))!important}
   html.tc-browser-mode .notice.show{bottom:calc(var(--tc-browser-bottom,0px) + 82px + env(safe-area-inset-bottom))!important}

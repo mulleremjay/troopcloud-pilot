@@ -67,3 +67,14 @@
   .profile-performance .profile-section-head{align-items:flex-end}
   .profile-performance .profile-section-head .mood{align-self:flex-end;margin-bottom:0}
 }
+
+/* Compact profile footer: match the profile column instead of the wide app canvas. */
+.brand-footer p{display:none}
+.profile-page + .brand-footer{max-width:640px;margin:24px auto 10px;padding:15px 0 8px;gap:12px}
+.profile-page + .brand-footer img{width:112px;padding:4px 6px;border-radius:8px}
+.profile-page + .brand-footer b{font-size:13px}
+@media(max-width:680px){
+  .profile-page + .brand-footer{margin:18px auto 8px;padding:13px 0 7px;gap:10px}
+  .profile-page + .brand-footer img{width:94px}
+  .profile-page + .brand-footer b{font-size:12px}
+}

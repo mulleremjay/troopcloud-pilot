@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "postinstall": "node scripts/prepare-public.mjs"
+    "postinstall": "node scripts/prepare-public.mjs && node scripts/verify-build.mjs"
   },
   "dependencies": {
     "web-push": "^3.6.7"

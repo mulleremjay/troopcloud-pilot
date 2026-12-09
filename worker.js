@@ -308,6 +308,8 @@ async function runOperationsSchema(env){
     ,env.DB.prepare("CREATE TABLE IF NOT EXISTS registration_otps (email TEXT PRIMARY KEY,code_hash TEXT NOT NULL,expires_at TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,verified_at TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
     ,env.DB.prepare("CREATE TABLE IF NOT EXISTS supervisor_feedback (event_id INTEGER NOT NULL,from_user_id INTEGER NOT NULL,supervisor_user_id INTEGER NOT NULL,rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5),note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(event_id,from_user_id))")
     ,env.DB.prepare("CREATE TABLE IF NOT EXISTS event_chat_presence (event_id INTEGER NOT NULL,user_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'available',break_until TEXT,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(event_id,user_id))")
+    ,env.DB.prepare("CREATE TABLE IF NOT EXISTS supervisor_ratings (event_id INTEGER NOT NULL,supervisor_id INTEGER NOT NULL,staff_user_id INTEGER NOT NULL,attendance INTEGER NOT NULL CHECK(attendance BETWEEN 1 AND 5),readiness INTEGER NOT NULL CHECK(readiness BETWEEN 1 AND 5),service INTEGER NOT NULL CHECK(service BETWEEN 1 AND 5),note TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(event_id,staff_user_id))")
+    ,env.DB.prepare("CREATE TABLE IF NOT EXISTS peer_feedback (event_id INTEGER NOT NULL,from_user_id INTEGER NOT NULL,to_user_id INTEGER NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('trooper','needs_support')),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(event_id,from_user_id,to_user_id))")
     ,env.DB.prepare("CREATE TABLE IF NOT EXISTS event_message_reactions (message_id INTEGER NOT NULL,user_id INTEGER NOT NULL,emoji TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(message_id,user_id,emoji))")
     ,env.DB.prepare("CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY,window INTEGER NOT NULL,hits INTEGER NOT NULL,expires INTEGER NOT NULL)")
     ,env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_event_messages_event_created ON event_messages(event_id,created_at)")
@@ -440,6 +442,7 @@ async function events(env,user) {
 }
 async function shifts(env,user) { const result=await env.DB.prepare("SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status,a.status assignment_status,a.cancel_reason,r.title role_title,r.tier FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.user_id=? ORDER BY e.starts_at").bind(user.id).all(); return respond({shifts:result.results}); }
 async function profile(env,user) {
+  await ensureOperationsSchema(env);
   const [result,shifts,rating,recognition]=await Promise.all([
     env.DB.prepare('SELECT region,has_transport,emergency_name,emergency_phone,event_experience,profile_completed,terms_accepted_at FROM users WHERE id=?').bind(user.id).first(),
     env.DB.prepare("SELECT e.id,e.title,e.venue,e.starts_at,e.status,r.title role_title,r.tier,s.name supervisor_name,s.surname supervisor_surname,s.email supervisor_email FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN users s ON s.id=e.supervisor_id WHERE a.user_id=? AND a.status='confirmed' ORDER BY e.starts_at").bind(user.id).all(),

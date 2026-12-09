@@ -52,3 +52,8 @@
   .bottom button[data-view="shifts"],
   .bottom button[data-view="supervisor"]{transform:none!important}
 }
+
+@media(max-width:680px){
+  .notice:not(.show){width:34px;height:26px;bottom:calc(20px + env(safe-area-inset-bottom))!important}
+  .notice:not(.show)::before{width:32px;height:24px;flex-basis:32px}
+}

@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#071d49" />
+  <meta name="description" content="TroopCloud: event crew staffing, shifts and live crew chat." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="TroopCloud" />
@@ -11,19 +12,9 @@
   <link rel="manifest" href="/manifest.webmanifest?v=2" />
   <link rel="icon" href="/icons/troopcloud-icon-v2.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/icons/troopcloud-icon-512-v2.png" />
-  <link rel="stylesheet" href="styles.css" />
-  <link rel="stylesheet" href="pilot.css" />
-  <link rel="stylesheet" href="troopcloud-forms.css" />
-  <link rel="stylesheet" href="troopcloud-ops.css" />
-  <link rel="stylesheet" href="troopcloud-night.css" />
-  <link rel="stylesheet" href="troopcloud-premium.css" />
-  <link rel="stylesheet" href="troopcloud-mobile.css" />
-  <link rel="stylesheet" href="troopcloud-loader.css" />
-  <link rel="stylesheet" href="troopcloud-auth-polish.css" />
-  <link rel="stylesheet" href="troopcloud-final.css" />
-  <link rel="stylesheet" href="troopcloud-live.css" />
-  <link rel="stylesheet" href="troopcloud-chat.css" />
-  <link rel="stylesheet" href="troopcloud-nav.css" />
+  <link rel="preload" href="/icons/troopcloud-cloud-vector.svg" as="image" />
+  <!-- One stylesheet instead of fourteen. It is built from the individual CSS files by scripts/prepare-public.mjs. -->
+  <link rel="stylesheet" href="/troopcloud.bundle.css" />
 </head>
 <body>
   <div id="splash" class="splash" role="status" aria-label="Loading TroopCloud">
@@ -36,9 +27,11 @@
     <div class="splash-name">Troop<span>Cloud</span></div>
     <p>CREW OPERATIONS</p>
   </div>
-  <main id="app" class="pilot-app" aria-live="polite"></main>
+  <main id="app" class="pilot-app"></main>
   <div id="notice" class="notice" role="status"></div>
+  <noscript>TroopCloud needs JavaScript to run. Please enable it in your browser settings.</noscript>
   <script src="app.js"></script>
   <script src="troopcloud-events.js"></script>
+  <script src="troopcloud-fixes.js"></script>
 </body>
 </html>

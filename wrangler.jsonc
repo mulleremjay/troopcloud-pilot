@@ -5,7 +5,8 @@
   "main": "worker.js",
   "compatibility_date": "2026-10-12",
   "compatibility_flags": ["nodejs_compat"],
-  "assets": { "directory": "./public" },
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "observability": { "enabled": true },
   "d1_databases": [
     { "binding": "DB", "database_name": "troopcloud-pilot", "database_id": "c6ab9e53-39a6-4cbd-baee-a938cc4e8ad3" }
   ],

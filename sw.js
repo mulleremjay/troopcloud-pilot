@@ -1,5 +1,16 @@
-const CACHE='troopcloud-shell-v42';
-const APP_SHELL=['/','/index.html','/troopcloud.bundle.css','/app.js','/troopcloud-events.js','/troopcloud-fixes.js','/troopcloud-logo.webp','/manifest.webmanifest?v=2','/icons/troopcloud-icon-v2.svg','/icons/troopcloud-icon-192-v2.png','/icons/troopcloud-icon-512-v2.png','/icons/troopcloud-cloud-vector.svg','/icons/troopcloud-cloud-left-mask.svg','/icons/troopcloud-cloud-centre-mask.svg','/icons/troopcloud-cloud-right-mask.svg','/offline.html'];
+const CACHE='troopcloud-shell-v43';
+const APP_SHELL=[
+  '/','/index.html','/offline.html','/manifest.webmanifest?v=2',
+  '/app.js','/troopcloud-events.js','/troopcloud-event-day.js','/troopcloud-supervisor-polish.js',
+  '/styles.css','/pilot.css','/troopcloud-forms.css','/troopcloud-ops.css','/troopcloud-night.css',
+  '/troopcloud-premium.css','/troopcloud-mobile.css','/troopcloud-loader.css','/troopcloud-auth-polish.css',
+  '/troopcloud-final.css','/troopcloud-live.css','/troopcloud-chat.css','/troopcloud-nav.css',
+  '/troopcloud-event-day.css','/troopcloud-supervisor-polish.css',
+  '/troopcloud-logo.webp','/troopcloud-logo-transparent.png',
+  '/icons/troopcloud-icon-v2.svg','/icons/troopcloud-icon-192-v2.png','/icons/troopcloud-icon-512-v2.png',
+  '/icons/troopcloud-cloud-vector.svg','/icons/troopcloud-cloud-left-mask.svg',
+  '/icons/troopcloud-cloud-centre-mask.svg','/icons/troopcloud-cloud-right-mask.svg'
+];
 const withTimeout=(promise,ms)=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('timeout')),ms);promise.then(value=>{clearTimeout(timer);resolve(value)},error=>{clearTimeout(timer);reject(error)})});
 
 // One missing file no longer blocks the whole install (cache.addAll fails if any single request fails).

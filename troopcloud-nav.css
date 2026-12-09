@@ -57,3 +57,7 @@
   .notice:not(.show){width:34px;height:26px;bottom:calc(20px + env(safe-area-inset-bottom))!important}
   .notice:not(.show)::before{width:32px;height:24px;flex-basis:32px}
 }
+
+@media(max-width:680px){
+  .bottom{height:max(70px,calc(env(safe-area-inset-bottom) + 60px))!important}
+}

@@ -77,16 +77,29 @@
   .bottom button[data-view="about"]{transform:translateY(6px)!important}
 }
 
-/* Safari browser mode: extend the navigation surface through Safari's own control area. */
+/* Safari browser mode: a slim navigation row, with only its dark surface continuing beneath Safari's URL controls. */
 @media(max-width:680px){
+  html.tc-browser-mode{background:#061327;color-scheme:dark}
   html.tc-browser-mode .bottom{
     bottom:0!important;
-    height:calc(76px + var(--tc-browser-bottom,0px) + env(safe-area-inset-bottom))!important;
-    min-height:calc(76px + var(--tc-browser-bottom,0px) + env(safe-area-inset-bottom))!important;
-    box-sizing:border-box!important;
-    padding-bottom:calc(var(--tc-browser-bottom,0px) + env(safe-area-inset-bottom))!important
+    height:max(76px,calc(env(safe-area-inset-bottom) + 64px))!important;
+    min-height:max(76px,calc(env(safe-area-inset-bottom) + 64px))!important;
+    padding-bottom:0!important;
+    isolation:isolate
   }
-  html.tc-browser-mode .notice:not(.show){bottom:calc(var(--tc-browser-bottom,0px) + 14px + env(safe-area-inset-bottom))!important}
-  html.tc-browser-mode .notice.show{bottom:calc(var(--tc-browser-bottom,0px) + 82px + env(safe-area-inset-bottom))!important}
-  html.tc-browser-mode .pilot-app{padding-bottom:max(calc(142px + var(--tc-browser-bottom,0px)),calc(env(safe-area-inset-bottom) + 102px + var(--tc-browser-bottom,0px)))!important}
+  html.tc-browser-mode .bottom::after{
+    content:'';
+    position:absolute;
+    z-index:0;
+    left:0;
+    right:0;
+    top:100%;
+    height:calc(var(--tc-browser-bottom,0px) + env(safe-area-inset-bottom));
+    background:#0a1930f2;
+    pointer-events:none
+  }
+  html.tc-browser-mode .bottom button{position:relative;z-index:1}
+  html.tc-browser-mode .notice:not(.show){bottom:calc(14px + env(safe-area-inset-bottom))!important}
+  html.tc-browser-mode .notice.show{bottom:calc(82px + env(safe-area-inset-bottom))!important}
+  html.tc-browser-mode .pilot-app{padding-bottom:max(142px,calc(env(safe-area-inset-bottom) + 102px))!important}
 }

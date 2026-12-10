@@ -40,7 +40,7 @@
       const next=friendlyDate(node.textContent);
       if(next!==node.textContent){node.textContent=next;node.dataset.tcFriendly='true';node.classList.add('tc-friendly-date')}
     });
-    root.querySelectorAll('.shift>:scope>span').forEach(node=>{
+    root.querySelectorAll('.shift > span').forEach(node=>{
       if(node.children.length===0)styleStatus(node);
       node.querySelectorAll('small').forEach(styleStatus);
     });

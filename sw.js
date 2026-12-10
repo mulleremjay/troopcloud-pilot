@@ -1,11 +1,11 @@
-const CACHE='troopcloud-shell-v43';
+const CACHE='troopcloud-shell-v44';
 const APP_SHELL=[
   '/','/index.html','/offline.html','/manifest.webmanifest?v=2',
-  '/app.js','/troopcloud-events.js','/troopcloud-event-day.js','/troopcloud-supervisor-polish.js',
+  '/app.js','/troopcloud-events.js','/troopcloud-event-day.js','/troopcloud-supervisor-polish.js','/troopcloud-recording-polish.js',
   '/styles.css','/pilot.css','/troopcloud-forms.css','/troopcloud-ops.css','/troopcloud-night.css',
   '/troopcloud-premium.css','/troopcloud-mobile.css','/troopcloud-loader.css','/troopcloud-auth-polish.css',
   '/troopcloud-final.css','/troopcloud-live.css','/troopcloud-chat.css','/troopcloud-nav.css',
-  '/troopcloud-event-day.css','/troopcloud-supervisor-polish.css',
+  '/troopcloud-event-day.css','/troopcloud-supervisor-polish.css','/troopcloud-recording-polish.css',
   '/troopcloud-logo.webp','/troopcloud-logo-transparent.png',
   '/icons/troopcloud-icon-v2.svg','/icons/troopcloud-icon-192-v2.png','/icons/troopcloud-icon-512-v2.png',
   '/icons/troopcloud-cloud-vector.svg','/icons/troopcloud-cloud-left-mask.svg',

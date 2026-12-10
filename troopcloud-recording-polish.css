@@ -63,3 +63,26 @@
   .form-section input[type="file"]{font-size:12px}
   .shift .tc-status-chip + .action{margin-left:6px}
 }
+
+
+/* Supervisor accounts: purpose-built action rows, including narrow phones. */
+.supervisor-accounts-page .form-section:first-of-type{padding-bottom:18px}
+.supervisor-accounts-page .form-section:first-of-type .shift{align-items:center;min-height:58px;margin:8px 0 0}
+#promoteSupervisor,#createCoOwner,#claimCoOwner,#recoverCoOwner{
+  display:flex;align-items:flex-end;gap:12px;margin-top:16px;
+}
+#promoteSupervisor select,#createCoOwner select,#claimCoOwner input,#recoverCoOwner input{
+  display:block;flex:1 1 260px;min-width:0;min-height:50px!important;margin:0!important;
+  color:#edf7ff!important;background-color:#0b223d!important;
+  border:1px solid rgba(105,184,230,.44)!important;border-radius:12px!important;
+}
+#promoteSupervisor .action,#createCoOwner .action,#claimCoOwner .action,#recoverCoOwner .action{
+  flex:0 0 auto;min-height:50px!important;margin:0!important;white-space:nowrap;
+}
+#recoveryCodes{display:block;margin-top:12px!important}
+@media(max-width:680px){
+  #promoteSupervisor,#createCoOwner,#claimCoOwner,#recoverCoOwner{display:grid;grid-template-columns:1fr;gap:10px}
+  #promoteSupervisor select,#createCoOwner select,#claimCoOwner input,#recoverCoOwner input{width:100%;min-height:48px!important}
+  #promoteSupervisor .action,#createCoOwner .action,#claimCoOwner .action,#recoverCoOwner .action{width:100%;min-height:48px!important}
+  .supervisor-accounts-page .form-section{padding:18px!important}
+}

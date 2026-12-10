@@ -42,3 +42,7 @@
 @media(hover:hover){.tc-shift-card:hover{transform:translateY(-2px);border-color:rgba(110,210,230,.7);box-shadow:0 14px 28px rgba(0,0,0,.2)}}
 .tc-shift-card:focus-within{border-color:rgba(110,210,230,.7);box-shadow:0 0 0 3px rgba(68,172,230,.12)}
 .tc-rating-complete,.tc-rating-complete:disabled{opacity:.58!important;filter:grayscale(1);cursor:default!important;color:#c6d7e7!important;border-color:rgba(152,181,207,.3)!important;background:rgba(94,122,150,.14)!important;box-shadow:none!important}
+
+/* Clear completion language for completed-event feedback. */
+.tc-rating-unavailable{display:inline-flex;align-items:center;min-height:34px;padding:7px 11px;border:1px solid rgba(152,181,207,.25);border-radius:999px;color:#9fb7cf;background:rgba(94,122,150,.12);font-size:12px;font-weight:800;white-space:nowrap}
+@media(max-width:680px){.tc-rating-unavailable{width:100%;justify-content:center}}

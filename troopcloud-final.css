@@ -4,3 +4,7 @@
 .auth-card form>.action{display:flex!important;width:100%!important;margin:0 0 12px!important}.auth-card form>.back{display:block!important;width:max-content!important;max-width:100%!important;margin:2px 0 18px!important;text-align:left!important}
 .upcoming-heading{width:100%;min-width:0}.event-filter{min-width:190px}.event-filter select{max-width:100%}
 @media(max-width:680px){.profile-strip{display:grid!important;grid-template-columns:1fr 1fr!important;gap:10px!important}.profile-strip>div{grid-column:1 / -1}.profile-strip .action{width:auto!important;margin:0!important;min-width:0}.event-summary{align-items:flex-start!important}.event-summary-copy b{font-size:17px!important}.event-summary-copy small{font-size:12px!important}.event-upcoming .role{gap:10px!important}.event-upcoming .role .action{margin-left:auto!important;flex:0 0 auto}.event-filter{min-width:0;width:100%}.event-detail-hero,.event-detail-block,.event-notes,.event-roles{min-width:0}.event-detail-hero h2{overflow-wrap:anywhere}}
+
+/* Make role availability easy to read at a glance on upcoming event cards. */
+.event-upcoming .role small{font-size:14px!important;line-height:1.4!important;font-weight:700!important;color:#b9cde2!important}
+@media(max-width:680px){.event-upcoming .role small{font-size:13px!important;line-height:1.4!important}}

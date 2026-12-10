@@ -1,0 +1,65 @@
+/* Recording-confirmed polish. Navigation intentionally excluded. */
+:root{color-scheme:dark}
+.form-page,.event-detail{width:min(100%,760px)}
+@media(min-width:900px){
+  .form-page{max-width:760px!important}
+  .event-detail{max-width:900px!important}
+}
+
+/* Keep native inputs inside the TroopCloud visual system. */
+.form-section select,.role-builder select,.form-section input[type="datetime-local"],
+.form-section input[type="date"],.form-section input[type="time"],
+.form-section input[type="file"],.form-section input[type="text"],
+.form-section input[type="number"],.form-section textarea{
+  color:#edf7ff!important;background-color:#0b223d!important;
+  border-color:rgba(105,184,230,.38)!important;color-scheme:dark;
+}
+.form-section select,.role-builder select{
+  appearance:none;-webkit-appearance:none;
+  padding-right:42px!important;
+  background-image:linear-gradient(45deg,transparent 50%,#77dfca 50%),linear-gradient(135deg,#77dfca 50%,transparent 50%)!important;
+  background-position:calc(100% - 18px) 50%,calc(100% - 13px) 50%!important;
+  background-size:6px 6px,6px 6px!important;background-repeat:no-repeat!important;
+}
+.form-section select option,.role-builder select option{background:#102b49;color:#edf7ff}
+.form-section input[type="datetime-local"]::-webkit-calendar-picker-indicator,
+.form-section input[type="date"]::-webkit-calendar-picker-indicator,
+.form-section input[type="time"]::-webkit-calendar-picker-indicator{filter:invert(88%) sepia(24%) saturate(650%) hue-rotate(113deg)}
+.form-section input[type="file"]{padding:7px!important;line-height:1.45}
+.form-section input[type="file"]::file-selector-button{
+  margin-right:10px;padding:8px 11px;border:1px solid rgba(100,224,199,.48);border-radius:8px;
+  color:#7ce5ce;background:rgba(60,151,137,.16);font:700 12px/1 inherit;cursor:pointer;
+}
+.form-section input[type="file"]::-webkit-file-upload-button{
+  margin-right:10px;padding:8px 11px;border:1px solid rgba(100,224,199,.48);border-radius:8px;
+  color:#7ce5ce;background:rgba(60,151,137,.16);font:700 12px/1 inherit;cursor:pointer;
+}
+.form-section input::placeholder,.form-section textarea::placeholder{color:#83a5c5!important;opacity:.82}
+.form-section .field-help{color:#a5bfda!important;font-style:normal!important}
+.role-builder{align-items:end}
+.role-builder input,.role-builder select{color:#edf7ff!important;background:#0b223d!important;border-color:rgba(105,184,230,.38)!important}
+#availabilityForm .action{margin-top:16px!important}
+#availabilityForm .check:last-of-type{margin-bottom:4px}
+
+/* Compact, readable progress states for My shifts without changing workflow. */
+.tc-status-chip{
+  display:inline-flex!important;align-items:center;min-height:25px;padding:4px 9px!important;
+  border:1px solid rgba(114,221,196,.38);border-radius:999px!important;
+  color:#82e4ca!important;background:rgba(52,160,136,.13)!important;
+  font-size:11px!important;font-weight:800!important;line-height:1!important;text-transform:capitalize;
+}
+.tc-status-chip.is-pending{color:#ffd487!important;background:rgba(221,150,44,.14)!important;border-color:rgba(255,190,91,.4)}
+.tc-status-chip.is-cancelled{color:#ffadc0!important;background:rgba(198,67,91,.15)!important;border-color:rgba(246,118,146,.42)}
+.shift .tc-status-chip + .action{margin-left:8px}
+.shift>div>span.tc-friendly-date{font-variant-numeric:tabular-nums}
+
+/* Prevent chat title and live state from running together at narrow widths. */
+.event-chat .chat-header>div:not(.chat-avatar){min-width:0}
+.event-chat .chat-header>div:not(.chat-avatar)>b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.event-chat #chatStatus{display:block;margin-top:3px;line-height:1.2}
+.tc-today-actions .action.outline{color:#83e6cf!important;border-color:rgba(111,224,200,.48)!important;background:rgba(29,99,121,.15)!important}
+@media(max-width:680px){
+  .form-page,.event-detail{width:100%}
+  .form-section input[type="file"]{font-size:12px}
+  .shift .tc-status-chip + .action{margin-left:6px}
+}

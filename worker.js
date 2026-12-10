@@ -462,13 +462,13 @@ async function events(env,user) {
 }
 async function shifts(env,user) {
   await ensureOperationsSchema(env);
-  const result=await env.DB.prepare(`SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status,a.status assignment_status,a.cancel_reason,r.title role_title,r.tier,t.status attendance_status,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed,
+  const result=await env.DB.prepare(`SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status,a.status assignment_status,a.cancel_reason,r.title role_title,r.tier,t.status attendance_status,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed,e.supervisor_id,
       (SELECT COUNT(*) FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id) crew_peer_total,
       CASE WHEN EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id) AND NOT EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id AND NOT EXISTS(SELECT 1 FROM peer_feedback p WHERE p.event_id=e.id AND p.from_user_id=a.user_id AND p.to_user_id=c.user_id)) THEN 1 ELSE 0 END crew_rating_complete,
       CASE WHEN EXISTS(SELECT 1 FROM supervisor_feedback sf WHERE sf.event_id=e.id AND sf.from_user_id=a.user_id) THEN 1 ELSE 0 END supervisor_rating_complete
     FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id WHERE a.user_id=?
     UNION ALL
-    SELECT e.id,e.title,e.venue,e.starts_at,e.status,'confirmed',NULL,'Event supervisor',NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),(SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed'),0,0,0
+    SELECT e.id,e.title,e.venue,e.starts_at,e.status,'confirmed',NULL,'Event supervisor',NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),(SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed'),e.supervisor_id,0,0,0
     FROM events e WHERE e.supervisor_id=? AND NOT EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? AND a.status IN ('requested','confirmed'))
     ORDER BY starts_at`).bind(user.id,user.id,user.id).all();
   return respond({shifts:result.results});

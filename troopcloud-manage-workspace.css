@@ -199,3 +199,6 @@
 .tc-event-delete-controls select,.tc-event-delete-controls input{min-height:42px;padding:9px 12px;border:1px solid rgba(239,119,145,.45);border-radius:11px;color:#f4fbff;background:#1e1730;font:inherit}
 .tc-event-delete-controls .action{min-height:42px!important;margin:0!important;background:linear-gradient(135deg,#cd3d66,#8f2449)!important}
 @media(max-width:680px){.tc-event-delete-controls{grid-template-columns:1fr}.tc-event-delete-controls .action{width:100%}}
+
+/* Leadership feedback is interpreted, not left as an unexplained score. */
+.supervisor-rating-label{margin:0 0 10px;color:#bfe8dc;font-size:15px;font-weight:800}

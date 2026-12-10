@@ -183,3 +183,10 @@
 #createEventSubmit.is-loading{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-width:196px;cursor:wait}
 .tc-button-spinner{display:inline-block;width:16px;height:16px;border:2px solid rgba(255,255,255,.32);border-top-color:#fff;border-radius:50%;animation:tc-button-spin .7s linear infinite}
 @keyframes tc-button-spin{to{transform:rotate(360deg)}}
+
+/* Deployment transitions reconnect quietly instead of showing a broken signed-in state. */
+.tc-deployment-recovery .form-head{display:grid;justify-items:start;gap:12px}
+.tc-deployment-recovery .form-head h1{margin:0}
+.tc-deployment-recovery .form-head p{margin:0;max-width:460px}
+.tc-deployment-recovery .form-head small{color:#a7c5e1;font-weight:700}
+.tc-recovery-spinner{display:inline-block;width:28px;height:28px;border:3px solid rgba(109,184,232,.28);border-top-color:#72e6cc;border-radius:50%;animation:tc-button-spin .85s linear infinite}

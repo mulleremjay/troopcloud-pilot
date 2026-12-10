@@ -8,3 +8,7 @@
 /* Make role availability easy to read at a glance on upcoming event cards. */
 .event-upcoming .role small{font-size:14px!important;line-height:1.4!important;font-weight:700!important;color:#b9cde2!important}
 @media(max-width:680px){.event-upcoming .role small{font-size:13px!important;line-height:1.4!important}}
+
+/* Keep the role title as legible as the availability data on upcoming events. */
+.event-upcoming .role strong{font-size:16px!important;line-height:1.3!important;font-weight:850!important;color:#f3f8ff!important}
+@media(max-width:680px){.event-upcoming .role strong{font-size:15px!important;line-height:1.3!important}}

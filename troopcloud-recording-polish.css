@@ -95,3 +95,14 @@
     padding:0 44px 0 16px!important;line-height:50px!important;text-indent:0!important;
   }
 }
+
+
+/* Owner is a status, never an action. */
+.supervisor-accounts-page .owner-status{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-width:72px;min-height:32px;padding:0 12px;
+  border:1px solid rgba(105,184,230,.42);border-radius:999px;
+  color:#c5d9f3;background:rgba(57,108,160,.16);
+  font-size:12px;font-weight:800;line-height:1;white-space:nowrap;
+  pointer-events:none;user-select:none;
+}

@@ -1,4 +1,4 @@
-const CACHE='troopcloud-shell-v46';
+const CACHE='troopcloud-shell-v47';
 const APP_SHELL=[
   '/','/index.html','/offline.html','/manifest.webmanifest?v=2',
   '/app.js','/troopcloud-events.js','/troopcloud-event-day.js','/troopcloud-supervisor-polish.js','/troopcloud-recording-polish.js',

@@ -179,3 +179,7 @@
  .supervisor-profile-dashboard .shift{gap:12px}
  .supervisor-profile-dashboard .shift .action{width:100%}
 }
+/* Submission feedback prevents duplicate event creation during slow network responses. */
+#createEventSubmit.is-loading{display:inline-flex;align-items:center;justify-content:center;gap:9px;min-width:196px;cursor:wait}
+.tc-button-spinner{display:inline-block;width:16px;height:16px;border:2px solid rgba(255,255,255,.32);border-top-color:#fff;border-radius:50%;animation:tc-button-spin .7s linear infinite}
+@keyframes tc-button-spin{to{transform:rotate(360deg)}}

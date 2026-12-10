@@ -86,3 +86,12 @@
   #promoteSupervisor .action,#createCoOwner .action,#claimCoOwner .action,#recoverCoOwner .action{width:100%;min-height:48px!important}
   .supervisor-accounts-page .form-section{padding:18px!important}
 }
+
+
+/* Desktop select text must sit inside, not on, its control edge. */
+@media(min-width:681px){
+  #promoteSupervisor select,#createCoOwner select{
+    height:50px!important;min-height:50px!important;
+    padding:0 44px 0 16px!important;line-height:50px!important;text-indent:0!important;
+  }
+}

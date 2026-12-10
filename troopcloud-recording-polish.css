@@ -106,3 +106,7 @@
   font-size:12px;font-weight:800;line-height:1;white-space:nowrap;
   pointer-events:none;user-select:none;
 }
+
+
+/* Make the availability label read as one clear line. */
+#availabilityForm .check>span>b::after{content:' —';color:#89accd;font-weight:600}

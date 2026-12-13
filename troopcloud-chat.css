@@ -99,3 +99,5 @@
 
 /* Timed event breaks: the status label is informational, the supervisor escalation is handled securely by the Worker. */
 .crew-status-list li small{white-space:nowrap}.presence-break{white-space:nowrap}
+
+.chat-load-older{align-self:center;min-height:34px;padding:7px 12px;border:1px solid rgba(130,199,241,.3);border-radius:999px;background:rgba(19,54,87,.72);color:#b9d7ef;font:700 11px/1 inherit;cursor:pointer}.chat-load-older:disabled{opacity:.65;cursor:wait}

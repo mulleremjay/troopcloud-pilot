@@ -96,3 +96,6 @@
   .brand-footer b{font-size:12px}
   .pilot-app{padding-bottom:calc(88px + env(safe-area-inset-bottom))!important}
 }
+
+/* Timed event breaks: the status label is informational, the supervisor escalation is handled securely by the Worker. */
+.crew-status-list li small{white-space:nowrap}.presence-break{white-space:nowrap}

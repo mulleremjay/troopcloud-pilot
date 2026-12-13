@@ -55,6 +55,7 @@ async function api(request, env, url, ctx) {
   if (method === 'POST' && path === '/api/password-reset/confirm') return confirmPasswordReset(request, env);
   if (method === 'POST' && path === '/api/logout') return logout(request, env);
   if (method === 'POST' && path === '/api/setup') return setup(request, env);
+  if (method === 'GET' && path === '/api/privacy-contact') return privacyContact(env);
   const user = await me(request, env);
   if (!user) return respond({ error: 'Please sign in.' }, 401);
   if (method === 'GET' && path === '/api/me') return respond({ user });
@@ -136,6 +137,7 @@ async function api(request, env, url, ctx) {
 // ---------- Input validation helpers ----------
 // Text that the front end may render as HTML must never contain markup characters.
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+async function privacyContact(env){const owner=await env.DB.prepare("SELECT name,surname,email FROM users WHERE role='supervisor' AND status='active' ORDER BY id LIMIT 1").first();return respond({name:owner?(owner.name+' '+owner.surname).trim():'TroopCloud Owner',email:owner?.email||''})}
 function safeText(value, max) {
   const text = String(value ?? '').trim();
   if (text.length > max || CONTROL_CHARS.test(text) || /[<>]/.test(text)) return null;

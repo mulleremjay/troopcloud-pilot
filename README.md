@@ -14,7 +14,7 @@ TroopCloud is a Cloudflare Worker + D1 staffing app for event teams: approval-ga
 | Build preparation and verification | `scripts/prepare-public.mjs`, then `scripts/verify-build.mjs` (run on install) |
 | Database | `schema.sql` for a new database; migration files only for an existing deployment |
 
-Cloudflare bindings (`wrangler.jsonc`): D1 `DB`, R2 `DOCUMENTS`, Durable Object `EVENT_CHAT`, static assets `ASSETS`, and a daily cron at 02:00 UTC (document expiry, call-time reminders, clean-up of expired sessions and codes).
+Cloudflare bindings (`wrangler.jsonc`): D1 `DB`, R2 `DOCUMENTS`, Durable Object `EVENT_CHAT`, static assets `ASSETS`, a daily maintenance cron at 02:00 UTC plus a five-minute operational cron for timed chat-break expiry; these handle document expiry, call-time reminders, session/code clean-up and overdue-break escalation.
 
 ## Deploy
 

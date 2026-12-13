@@ -389,6 +389,7 @@ async function registrationOtp(request,env){const body=await request.json(),addr
 async function register(request, env) {
   const body = await request.json(), fields = ['name','surname','mobile','email','password','otp'];
   if (!fields.every(k => typeof body[k] === 'string' && body[k].trim())) return respond({ error: 'Complete every field.' }, 400);
+  if (body.privacyAccepted !== 'yes') return respond({ error: 'Please read and accept the TroopCloud Privacy Notice before registering.' }, 400);
   if (await tooMany(env, request, 'register', 10, 900)) return tooManyResponse();
   if (body.password.length < 10 || body.password.length > 200) return respond({ error: 'Use a password between 10 and 200 characters.' }, 400);
   const person = personFields(body);
@@ -396,7 +397,7 @@ async function register(request, env) {
   await ensureOperationsSchema(env);const emailAddress=person.email,otp=String(body.otp).replace(/\D/g,'');if(!/^\d{6}$/.test(otp))return respond({error:'Enter the 6-digit email verification code.'},400);const verification=await env.DB.prepare("SELECT * FROM registration_otps WHERE email=? AND datetime(expires_at) > datetime('now') AND attempts<5").bind(emailAddress).first();if(!verification||verification.code_hash!==await tokenHash(otp)){if(verification)await env.DB.prepare('UPDATE registration_otps SET attempts=attempts+1 WHERE email=?').bind(emailAddress).run();return respond({error:'That verification code is invalid or has expired. Request a new code.'},400)}
   const pass = await passwordHash(body.password);
   try {
-    const created=await env.DB.prepare('INSERT INTO users (name,surname,mobile,email,password_hash,password_salt) VALUES (?,?,?,?,?,?)').bind(person.name,person.surname,person.mobile,emailAddress,pass.hash,pass.salt).run();await env.DB.prepare('DELETE FROM registration_otps WHERE email=?').bind(emailAddress).run();
+    const created=await env.DB.prepare('INSERT INTO users (name,surname,mobile,email,password_hash,password_salt,terms_accepted_at) VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)').bind(person.name,person.surname,person.mobile,emailAddress,pass.hash,pass.salt).run();await env.DB.prepare('DELETE FROM registration_otps WHERE email=?').bind(emailAddress).run();
     await env.DB.prepare('DELETE FROM rate_limits WHERE key=?').bind('login-email:'+emailAddress).run();
     await email(env, null, 'New TroopCloud registration', person.name+' '+person.surname+' has verified their email and is waiting for approval. Please review the registration in TroopCloud and activate the account when the staff member is ready to join the crew.', env.SUPERVISOR_EMAIL);
     await email(env, created.meta.last_row_id, 'Welcome to TroopCloud', 'Welcome to TroopCloud. Your email has been verified and your registration has been sent to the supervisor team for approval.\n\nWhat happens next:\n• A supervisor reviews and activates your account.\n• Once approved, sign in, complete your profile and choose whether this device receives notifications.\n• Browse Upcoming Events and request roles that match your tier and availability.\n• When you are confirmed, My shifts will show your call time, event details and crew updates.\n\nYou will receive a separate email as soon as your account is active.', emailAddress, person.name);

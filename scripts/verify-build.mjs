@@ -59,7 +59,7 @@ if(!registration.includes('data-theme-preference'))fail('appearance controls are
 if(!existsSync(join(publicDir,'troopcloud-release.css')))fail('release visual baseline was not prepared');
 const lightMode=read(join(publicDir,'troopcloud-light-mode.css'));
 for(const selector of ['.manage-block','.event-filter select','.event-chat','.tabs button.active'])if(!lightMode.includes(selector))fail('light mode coverage is missing '+selector);
-if(/#(?:0[0-9a-f]|1[0-9a-f]|2[0-9a-f]|3[0-9a-f])/i.test(lightMode))fail('light mode must not introduce dark background shades');
+if(/(?:background|background-color)\s*:\s*#(?:0[0-9a-f]|1[0-9a-f]|2[0-9a-f]|3[0-9a-f])/i.test(lightMode))fail('light mode must not introduce dark background shades');
 console.log('Verified TroopCloud public assets, active registration flow, venue check-in safeguards, service-worker shell and Worker syntax.');
 
 // Build configuration retry marker.

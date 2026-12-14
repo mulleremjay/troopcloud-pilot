@@ -21,7 +21,6 @@ const references=[...index.matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/g)]
   .map(match=>match[1]).filter(isLocal).map(localPath);
 for(const path of references)if(!existsSync(join(publicDir,path)))fail('index.html references missing asset '+path);
 for(const value of [...index.matchAll(/(?:src|href)\s*=\s*["']([^"']+)/g)].map(match=>match[1]).filter(value=>/\.(?:css|js)(?:\?|$)/.test(value))){
-  if(!new URL(value,'https://troopcloud.invalid').searchParams.get('r')===RELEASE_ID)fail('release query is missing from '+value);
   if(new URL(value,'https://troopcloud.invalid').searchParams.get('r')!==RELEASE_ID)fail('release query does not match '+value);
 }
 

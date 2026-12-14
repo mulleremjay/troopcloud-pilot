@@ -66,6 +66,7 @@ const mobileCards=read(join(publicDir,'troopcloud-mobile-card-refinement.css'));
 for(const selector of ['@media (max-width:680px)','.event-summary-copy b','.manage-staff-main','.profile-performance .stats-grid','.tabs,.manage-tabs,.event-tabs'])if(!mobileCards.includes(selector))fail('mobile card refinement is missing '+selector);
 const lightMode=read(join(publicDir,'troopcloud-light-mode.css'));
 const lightTheme=read(join(publicDir,'troopcloud-theme.css'))+read(join(publicDir,'troopcloud-release.css'));
+if(!lightMode.includes('background-position:calc(100% - 18px) 50%,calc(100% - 13px) 50%!important')||!lightMode.includes('background-size:6px 6px,6px 6px!important'))fail('light-mode location selector icon is incomplete');
 if(!registration.includes('manage-workspace tc-my-shifts')||!lightMode.includes('.tc-shift-eyebrow'))fail('active My shifts light workspace is incomplete');
 for(const selector of ['.manage-block','.event-filter select','.event-chat','.tabs button.active','.privacy-document','.section>:not(.event','.my-shift-card','.tc-shift-eyebrow'])if(!lightMode.includes(selector))fail('light mode coverage is missing '+selector);
 if(!lightMode.includes('.back{'))fail('light mode must keep page back controls transparent');

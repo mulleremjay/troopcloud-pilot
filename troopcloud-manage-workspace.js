@@ -39,7 +39,7 @@ async function buildManageWorkspace(){
     const [pendingData,staffData]=await Promise.all([api('/api/supervisor/pending'),api('/api/supervisor/staff')]);
     state.view='supervisor';
     const pending=pendingData.users||[],staff=staffData.staff||[],events=state.events||[],regions=[...new Set(staff.map(member=>member.region).filter(Boolean))].sort();
-    const approvalRows=pending.map(member=>'<article class="manage-approval"><div><b>'+manageEscape(member.name)+' '+manageEscape(member.surname)+'</b><span>'+manageEscape(member.email)+' · '+manageEscape(member.mobile||'No mobile number')+'</span></div><button class="action" data-manage-approve="'+member.id+'">Approve</button></article>').join('');
+    const approvalRows=pending.map(member=>'<article class="manage-approval"><div><b>'+manageEscape(member.name)+' '+manageEscape(member.surname)+'</b><span>'+manageEscape(member.email)+' · '+manageEscape(member.mobile||'No mobile number')+'</span></div><div class="staff-actions"><button class="action" data-manage-approve="'+member.id+'">Approve</button><button class="action outline" data-manage-decline="'+member.id+'">Decline</button></div></article>').join('');
     const byNewest=(a,b)=>Date.parse(b.startsAt||b.starts_at||0)-Date.parse(a.startsAt||a.starts_at||0);
     const liveEvents=events.filter(event=>!['completed','cancelled'].includes(String(event.status||'').toLowerCase())).sort((a,b)=>Date.parse(a.startsAt||a.starts_at||0)-Date.parse(b.startsAt||b.starts_at||0));
     const completedEvents=events.filter(event=>String(event.status||'').toLowerCase()==='completed').sort(byNewest);
@@ -66,6 +66,7 @@ async function buildManageWorkspace(){
       });
     };
     document.querySelectorAll('[data-manage-approve]').forEach(button=>button.onclick=()=>approve(button.dataset.manageApprove));
+    document.querySelectorAll('[data-manage-decline]').forEach(button=>button.onclick=()=>declinePendingStaff(button.dataset.manageDecline));
     document.querySelectorAll('[data-manage-roster]').forEach(button=>button.onclick=()=>showRoster(button.dataset.manageRoster));
     document.querySelectorAll('[data-manage-event]').forEach(button=>button.onclick=()=>eventDetails(button.dataset.manageEvent));
     document.querySelectorAll('[data-manage-rate]').forEach(button=>button.onclick=()=>rateStaff(button.dataset.manageRate));

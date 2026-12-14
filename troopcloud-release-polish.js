@@ -1,4 +1,4 @@
-/* Release-quality interaction guards: keep appearance changes in place and keep footer navigation consistent. */
+/* Release interaction guards: bind appearance controls locally so navigation remains completely independent. */
 (()=>{
   const valid=new Set(['dark','light','system']);
   const resolve=preference=>preference==='system'?(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):preference;
@@ -16,19 +16,23 @@
     });
   };
 
-  /* Capture prevents the legacy profile handler from rebuilding the screen or showing a notice. */
-  document.addEventListener('click',event=>{
-    const option=event.target instanceof Element?event.target.closest('[data-theme-preference]'):null;
-    if(!option)return;
-    const preference=option.dataset.themePreference;
-    if(!valid.has(preference))return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    apply(preference);
-    option.blur();
-  },true);
+  const bindThemeControls=()=>{
+    document.querySelectorAll('[data-theme-preference]').forEach(option=>{
+      if(option.dataset.releaseThemeBound==='true')return;
+      const control=option.cloneNode(true);
+      control.dataset.releaseThemeBound='true';
+      option.replaceWith(control);
+      control.addEventListener('click',event=>{
+        event.preventDefault();
+        const preference=control.dataset.themePreference;
+        if(valid.has(preference))apply(preference);
+        control.blur();
+      });
+    });
+  };
 
   const syncFooter=()=>{
+    bindThemeControls();
     const privacy=document.querySelector('#footerPrivacyNotice');
     if(privacy&&!document.querySelector('#footerAbout')){
       const links=document.createElement('span');
@@ -40,11 +44,17 @@
       about.id='footerAbout';
       about.className='about-link';
       about.textContent='About TroopCloud';
-      about.addEventListener('click',()=>window.about?.());
+      about.addEventListener('click',()=>{if(typeof window.about==='function')window.about()});
       links.append(about);
     }
     document.querySelector('#aboutLink')?.remove();
   };
-  new MutationObserver(syncFooter).observe(document.body,{childList:true,subtree:true});
+
+  let scheduled=false;
+  new MutationObserver(()=>{
+    if(scheduled)return;
+    scheduled=true;
+    queueMicrotask(()=>{scheduled=false;syncFooter()});
+  }).observe(document.body,{childList:true,subtree:true});
   syncFooter();
 })();

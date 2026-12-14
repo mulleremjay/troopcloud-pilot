@@ -15,7 +15,7 @@
     min-width:0;
   }
 
-  :where(
+  :is(
     .auth-card,
     .panel,
     .event,
@@ -56,7 +56,7 @@
     max-width:100%;
   }
 
-  :where(
+  :is(
     .event:not(.event-upcoming),
     .form-section,
     .notification-item,
@@ -78,7 +78,7 @@
     padding:16px;
   }
 
-  :where(
+  :is(
     .event,
     .event-summary,
     .event-detail-hero,
@@ -114,7 +114,7 @@
     overflow-wrap:anywhere;
   }
 
-  :where(
+  :is(
     .event-summary,
     .event-detail-hero,
     .event-detail-block,

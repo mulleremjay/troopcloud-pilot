@@ -100,3 +100,14 @@ button,.action,.outline,.back,.badge,.install-mini{
 @media(prefers-reduced-motion:no-preference){
   :root[data-theme] body,:root[data-theme] .panel,:root[data-theme] .event,:root[data-theme] .form-section,:root[data-theme] .bottom,:root[data-theme] .action,:root[data-theme] .tabs button{transition:background-color .16s ease,color .16s ease,border-color .16s ease,box-shadow .16s ease}
 }
+
+
+/* About: a product story and practical guide, shared by both colour modes. */
+.about-build,.about-howto{margin:28px 0;padding:25px;border:1px solid rgba(104,177,238,.36);border-radius:20px;background:rgba(14,39,75,.42)}
+.about-build h3,.about-howto h3{margin:8px 0 10px;color:#eef7ff;font-size:24px;line-height:1.18}
+.about-build p{margin:0;color:#b9cee7;line-height:1.62}
+.about-steps{display:grid;gap:11px;margin:19px 0 0;padding:0;list-style:none}
+.about-steps li{display:grid;grid-template-columns:32px minmax(0,1fr);gap:12px;align-items:start;padding:13px;border:1px solid rgba(125,171,213,.28);border-radius:14px;background:rgba(8,27,63,.34)}
+.about-steps li>span{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#176de8;color:#fff;font-size:12px;font-weight:900}
+.about-steps b{color:#eef7ff;font-size:14px}
+.about-steps p{margin:4px 0 0;color:#b9cee7;font-size:13px;line-height:1.5}

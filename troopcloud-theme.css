@@ -15,3 +15,18 @@
 :root[data-theme="light"] .tc-dialog p,:root[data-theme="light"] .chat-bubble small,:root[data-theme="light"] .chat-header small{color:var(--muted)!important}
 .theme-picker{display:flex;gap:9px;flex-wrap:wrap}.theme-option{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 15px;border:1px solid rgba(103,183,221,.38);border-radius:12px;background:rgba(8,29,55,.35);color:var(--muted);font:inherit;font-weight:800;cursor:pointer}.theme-option span{font-size:18px;line-height:1}.theme-option.selected{background:linear-gradient(135deg,#287cff,#1665df);border-color:#71adff;color:#fff;box-shadow:0 8px 18px rgba(18,104,255,.23)}:root[data-theme="light"] .theme-option{background:#f2f7fc;color:#496782;border-color:#b8cde0}:root[data-theme="light"] .theme-option.selected{background:linear-gradient(135deg,#1268ff,#3188ff);color:#fff;border-color:#1268ff}
 @media(max-width:680px){.theme-picker{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.theme-option{padding:9px 6px;font-size:12px;gap:5px}}
+
+
+/* Light-mode completeness: every persistent dark surface and icon frame follows the selected mode. */
+:root[data-theme="light"] .badge,:root[data-theme="light"] .install-mini{background:#f5f9fd!important;color:#164b78!important;border-color:#acc9e5!important}
+:root[data-theme="light"] .brand-footer{border-color:#c9d9e9!important;color:#58708b!important}:root[data-theme="light"] .brand-footer b{color:var(--text)!important}
+:root[data-theme="light"] .about-grid article,:root[data-theme="light"] .role-builder,:root[data-theme="light"] .event-detail,:root[data-theme="light"] .event-detail-block,:root[data-theme="light"] .event-notes,:root[data-theme="light"] .event-roles,:root[data-theme="light"] .manage-staff-card,:root[data-theme="light"] .manage-profile-metrics>div,:root[data-theme="light"] .manage-profile-section{background:#f5f9fd!important;border-color:#c8d9ea!important;color:var(--text)!important}
+:root[data-theme="light"] .about-page>p,:root[data-theme="light"] .about-grid p,:root[data-theme="light"] .manage-profile-head p,:root[data-theme="light"] .manage-profile-metrics span{color:var(--muted)!important}
+:root[data-theme="light"] .event-detail-actions,:root[data-theme="light"] .tc-today-card,:root[data-theme="light"] .tc-schedule-row,:root[data-theme="light"] .event-admin,:root[data-theme="light"] .manage-toolbar{background:transparent!important}
+:root[data-theme="light"] .profile-photo-tools,:root[data-theme="light"] .profile-photo-menu,:root[data-theme="light"] .profile-photo-viewer,:root[data-theme="light"] .chat-image-viewer{background:#f8fbff!important;border-color:#bcd2e5!important;color:var(--text)!important}
+:root[data-theme="light"] .profile-photo-tools svg,:root[data-theme="light"] .profile-photo-tools svg path,:root[data-theme="light"] .nav-icon svg,:root[data-theme="light"] .chat-photo-button svg{stroke:currentColor!important;color:#17618d!important}
+:root[data-theme="light"] .event-map{border-color:#c8d9ea!important}
+:root[data-theme="light"].tc-browser-mode{background:#edf4fb!important;color-scheme:light}:root[data-theme="light"].tc-browser-mode .bottom::after{background:#f7fbff!important}
+:root[data-theme="light"] .notice{background:linear-gradient(120deg,#edf7ff,#f9fdff)!important;color:#0b3556!important;border-color:#a9cde8!important;box-shadow:0 14px 36px rgba(22,70,108,.16)!important}
+:root[data-theme="light"] .notice:not(.show){background:transparent!important;box-shadow:none!important}:root[data-theme="light"] .notification-item{border-color:#cbdbe9!important}
+:root[data-theme="light"] .notification-item b,:root[data-theme="light"] .notification-item p{color:var(--text)!important}

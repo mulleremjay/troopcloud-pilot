@@ -89,3 +89,12 @@
 :root[data-theme="light"] :is(.about-build h3,.about-howto h3,.about-steps b){color:#102d4a!important}
 :root[data-theme="light"] :is(.about-build p,.about-steps p){color:#55718b!important}
 :root[data-theme="light"] .about-steps li{background:#f5f9ff!important;border-color:#d2e1ef!important}
+
+
+/* Page wrappers are transparent; only actual cards carry a white surface. */
+:root[data-theme="light"] .section>:not(.event,.panel,.profile-strip,.form-section,.event-detail,.event-detail-block,.event-notes,.event-roles,.manage-staff-card,.manage-profile-section,.tc-today-card,.tc-schedule-row){
+  background:transparent!important;border-color:transparent!important;box-shadow:none!important;
+}
+:root[data-theme="light"] .back{
+  background:transparent!important;border-color:transparent!important;box-shadow:none!important;color:#176de8!important;padding-left:0!important;
+}

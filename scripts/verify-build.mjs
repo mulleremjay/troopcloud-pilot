@@ -48,6 +48,7 @@ try{new Function(worker)}catch(error){fail('worker.js has invalid JavaScript: '+
 const app=read(join(publicDir,'app.js'));
 const registration=read(join(publicDir,'troopcloud-events.js'));
 const eventDayTools=read(join(publicDir,'troopcloud-event-day.js'));
+const manageWorkspace=read(join(publicDir,'troopcloud-manage-workspace.js'));
 for(const marker of ['id="privacyAccepted"','id="sendRegistrationOtp"','id="showRegisterPassword"'])if(!registration.includes(marker))fail('troopcloud-events.js is missing active registration control '+marker);
 for(const marker of ['id="showResetPassword"','id="showSetupPassword"'])if(!app.includes(marker))fail('app.js is missing password visibility control '+marker);
 for(const marker of ['navigator.geolocation.getCurrentPosition','data-tc-geofence'])if(!eventDayTools.includes(marker))fail('troopcloud-event-day.js is missing venue check-in control '+marker);
@@ -55,7 +56,8 @@ for(const marker of ['event_action_locks','checkin_radius_m','eventDayKey(event.
 if(!app.includes('/sw.js?r='+RELEASE_ID))fail('app.js does not register this release service worker');
 if(!serviceWorker.includes("const CACHE='troopcloud-release-'+RELEASE"))fail('service worker cache is not isolated by release');
 if(registration.includes('Light mode enabled.')||registration.includes('Dark mode enabled.'))fail('appearance controls must not show mode-change notices');
-if(!registration.includes('data-theme-preference'))fail('appearance controls are missing');
+if(!registration.includes('data-theme-preference'))fail('staff appearance controls are missing');
+if(!manageWorkspace.includes('supervisor-profile-dashboard')||!manageWorkspace.includes('profile-appearance'))fail('supervisor and owner appearance controls are missing');
 if(!existsSync(join(publicDir,'troopcloud-release.css')))fail('release visual baseline was not prepared');
 const lightMode=read(join(publicDir,'troopcloud-light-mode.css'));
 for(const selector of ['.manage-block','.event-filter select','.event-chat','.tabs button.active'])if(!lightMode.includes(selector))fail('light mode coverage is missing '+selector);

@@ -33,7 +33,13 @@ export default {
     }
   },
   async scheduled(controller,env,ctx) {
-    ctx.waitUntil(Promise.all([expireSecureDocuments(env),sendScheduledEventReminders(env),expireChatBreaks(env),purgeExpired(env)]));
+    if(controller.cron==='*/5 * * * *'){
+      ctx.waitUntil(Promise.all([expireChatBreaks(env),sendScheduledEventReminders(env)]));
+      return;
+    }
+    if(controller.cron==='0 2 * * *'){
+      ctx.waitUntil(Promise.all([expireSecureDocuments(env),purgeExpired(env)]));
+    }
   }
 };
 

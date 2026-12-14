@@ -116,11 +116,11 @@ async function showRoster(id){
   try{
     const d=await api('/api/supervisor/events/'+id+'/roster');
     const crew=(d.crew||[]).map(c=>{
-      const assignmentId=Number(c.id),userId=Number(c.user_id);
+      const assignmentId=Number(c.id),userId=Number(c.user_id),hours=c.hours_worked===null||c.hours_worked===undefined?'':' · '+Number(c.hours_worked).toFixed(2)+' h worked';
       const actions=c.status==='requested'?
         (c.standby?'<button class="action" data-promote-standby="'+assignmentId+'">Promote</button> <button class="action outline" data-decline-request="'+assignmentId+'">Decline</button>':'<button class="action" data-approve-request="'+assignmentId+'">Approve</button> <button class="action outline" data-standby="'+assignmentId+'">Standby</button> <button class="action outline" data-decline-request="'+assignmentId+'">Decline</button>'):
         c.status==='confirmed'?'<select data-attendance="'+userId+'"><option value="">Attendance</option><option value="checked_in">Checked in</option><option value="late">Late</option><option value="no_show">No show</option></select> <button class="action outline" data-remove-assignment="'+assignmentId+'">Remove</button>':esc(c.status||'Shift update');
-      return '<div class="shift"><div><strong>'+esc((c.name||'')+' '+(c.surname||''))+(c.standby?' · Standby':'')+'</strong><span>'+esc(c.role_title||'Role')+' · Tier '+Number(c.tier)+' · '+esc(c.attendance_status||'not checked in')+'</span></div><span>'+actions+'</span></div>';
+      return '<div class="shift"><div><strong>'+esc((c.name||'')+' '+(c.surname||''))+(c.standby?' · Standby':'')+'</strong><span>'+esc(c.role_title||'Role')+' · Tier '+Number(c.tier)+' · '+esc(c.attendance_status||'not checked in')+hours+'</span></div><span>'+actions+'</span></div>';
     }).join('')||'<p class="muted">No staff requests yet.</p>';
     const supervisors=(d.supervisors||[]).map(person=>'<option value="'+Number(person.id)+'"'+(Number(person.id)===Number(d.event.supervisor_id)?' selected':'')+'>'+esc((person.name||'')+' '+(person.surname||''))+'</option>').join('');
     const suggestions=(d.suggestions||[]).map((s,index=>{

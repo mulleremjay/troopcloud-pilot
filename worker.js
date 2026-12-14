@@ -92,6 +92,7 @@ async function api(request, env, url, ctx) {
   if (method === 'POST' && /\/api\/events\/\d+\/chat\/status$/.test(path)) return setChatStatus(request,env,user,eventId);
   if (method === 'GET' && /\/api\/events\/\d+\/messages$/.test(path)) return messages(env, user, eventId, url);
   if (method === 'POST' && /\/api\/events\/\d+\/check-in$/.test(path)) return staffCheckIn(request,env,user,eventId);
+  if (method === 'POST' && /\/api\/events\/\d+\/check-out$/.test(path)) return staffCheckOut(env,user,eventId);
   if (method === 'POST' && /\/api\/events\/\d+\/messages$/.test(path)) return message(request, env, user, eventId, ctx);
   if (method === 'POST' && /\/api\/events\/\d+\/messages\/photo$/.test(path)) return messagePhoto(request,env,user,eventId,ctx);
   if (method === 'GET' && /\/api\/events\/\d+\/messages\/\d+\/photo$/.test(path)) return messagePhotoFile(env,user,eventId,lastNumber(path));
@@ -384,7 +385,7 @@ function ensureOperationsSchema(env){
 async function runOperationsSchema(env){
   await env.DB.batch([
     env.DB.prepare("CREATE TABLE IF NOT EXISTS staff_availability (user_id INTEGER NOT NULL,day_of_week INTEGER NOT NULL,available INTEGER NOT NULL DEFAULT 1,note TEXT,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,day_of_week))"),
-    env.DB.prepare("CREATE TABLE IF NOT EXISTS attendance (event_id INTEGER NOT NULL,user_id INTEGER NOT NULL,status TEXT NOT NULL,note TEXT,recorded_by INTEGER NOT NULL,recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(event_id,user_id))"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS attendance (event_id INTEGER NOT NULL,user_id INTEGER NOT NULL,status TEXT NOT NULL,note TEXT,recorded_by INTEGER NOT NULL,recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,checked_in_at TEXT,checked_out_at TEXT,PRIMARY KEY(event_id,user_id))"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS assignment_waitlist (assignment_id INTEGER PRIMARY KEY,event_id INTEGER NOT NULL,role_id INTEGER NOT NULL,user_id INTEGER NOT NULL,added_by INTEGER NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS password_resets (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,token_hash TEXT NOT NULL UNIQUE,expires_at TEXT NOT NULL,used_at TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS owner_access (user_id INTEGER PRIMARY KEY,role TEXT NOT NULL DEFAULT 'co_owner',granted_by INTEGER NOT NULL,granted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"),
@@ -458,9 +459,9 @@ async function availability(env,user){await ensureOperationsSchema(env);const ro
 async function saveAvailability(request,env,user){const body=await request.json(),days=Array.isArray(body.days)?body.days:[];if(days.some(d=>!Number.isInteger(Number(d.day))||Number(d.day)<0||Number(d.day)>6))return respond({error:'Availability contains an invalid day.'},400);await ensureOperationsSchema(env);await env.DB.batch(days.map(d=>env.DB.prepare("INSERT INTO staff_availability (user_id,day_of_week,available,note,updated_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(user_id,day_of_week) DO UPDATE SET available=excluded.available,note=excluded.note,updated_at=CURRENT_TIMESTAMP").bind(user.id,Number(d.day),d.available?1:0,String(d.note||'').slice(0,200))));await audit(env,user,'availability.updated','user',user.id,'Weekly availability updated');return respond({ok:true})}
 async function calendar(env,user){
   await ensureOperationsSchema(env);
-  const rows=await env.DB.prepare(`SELECT e.id,e.title,e.venue,e.city,e.map_location,e.call_time,e.starts_at,e.status,a.status assignment_status,r.title role_title,t.status attendance_status,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id WHERE a.user_id=? AND a.status IN ('requested','confirmed') AND e.status NOT IN ('cancelled','completed')
+  const rows=await env.DB.prepare(`SELECT e.id,e.title,e.venue,e.city,e.map_location,e.call_time,e.starts_at,e.status,a.status assignment_status,r.title role_title,t.status attendance_status,t.checked_in_at,t.checked_out_at,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id WHERE a.user_id=? AND a.status IN ('requested','confirmed') AND e.status NOT IN ('cancelled','completed')
     UNION ALL
-    SELECT e.id,e.title,e.venue,e.city,e.map_location,e.call_time,e.starts_at,e.status,'confirmed','Event supervisor',NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),(SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed') FROM events e WHERE e.supervisor_id=? AND e.status NOT IN ('cancelled','completed') AND NOT EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? AND a.status IN ('requested','confirmed'))
+    SELECT e.id,e.title,e.venue,e.city,e.map_location,e.call_time,e.starts_at,e.status,'confirmed','Event supervisor',NULL,NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),(SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed') FROM events e WHERE e.supervisor_id=? AND e.status NOT IN ('cancelled','completed') AND NOT EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? AND a.status IN ('requested','confirmed'))
     ORDER BY starts_at`).bind(user.id,user.id,user.id).all();
   return respond({shifts:rows.results});
 }
@@ -568,13 +569,13 @@ async function events(env,user) {
 }
 async function shifts(env,user) {
   await ensureOperationsSchema(env);
-  const result=await env.DB.prepare(`SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status,CASE WHEN a.status='requested' AND w.assignment_id IS NOT NULL THEN 'standby' ELSE a.status END assignment_status,a.cancel_reason,r.title role_title,r.tier,t.status attendance_status,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed,e.supervisor_id,
+  const result=await env.DB.prepare(`SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status,CASE WHEN a.status='requested' AND w.assignment_id IS NOT NULL THEN 'standby' ELSE a.status END assignment_status,a.cancel_reason,r.title role_title,r.tier,t.status attendance_status,t.checked_in_at,t.checked_out_at,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed,e.supervisor_id,
       (SELECT COUNT(*) FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id) crew_peer_total,
       CASE WHEN EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id) AND NOT EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id AND NOT EXISTS(SELECT 1 FROM peer_feedback p WHERE p.event_id=e.id AND p.from_user_id=a.user_id AND p.to_user_id=c.user_id)) THEN 1 ELSE 0 END crew_rating_complete,
       CASE WHEN EXISTS(SELECT 1 FROM supervisor_feedback sf WHERE sf.event_id=e.id AND sf.from_user_id=a.user_id) THEN 1 ELSE 0 END supervisor_rating_complete
     FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.user_id=?
     UNION ALL
-    SELECT e.id,e.title,e.venue,e.starts_at,e.status,'confirmed',NULL,'Event supervisor',NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),(SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed'),e.supervisor_id,0,0,0
+    SELECT e.id,e.title,e.venue,e.starts_at,e.status,'confirmed',NULL,'Event supervisor',NULL,NULL,NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),(SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed'),e.supervisor_id,0,0,0
     FROM events e WHERE e.supervisor_id=? AND NOT EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? AND a.status IN ('requested','confirmed'))
     ORDER BY starts_at`).bind(user.id,user.id,user.id).all();
   return respond({shifts:result.results});
@@ -805,7 +806,7 @@ async function roster(env,eventId){
   if(!event)return respond({error:'Event not found.'},404);
   const weekday=eventWeekday(event.starts_at),hasEndsAt=await eventsHaveEndsAt(env),targetEnd=eventEndSql('target_event',hasEndsAt),suggestionEnd=eventEndSql('overlap_event',hasEndsAt);
   const [crew,suggestions,supervisors]=await Promise.all([
-    env.DB.prepare("SELECT a.id,a.status,a.created_at,u.id user_id,u.name,u.surname,u.email,u.mobile,u.tier,r.id role_id,r.title role_title,t.status attendance_status,w.assignment_id standby FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.event_id=? ORDER BY CASE a.status WHEN 'requested' THEN 0 WHEN 'confirmed' THEN 1 ELSE 2 END,r.tier DESC,a.created_at ASC").bind(eventId).all(),
+    env.DB.prepare("SELECT a.id,a.status,a.created_at,u.id user_id,u.name,u.surname,u.email,u.mobile,u.tier,r.id role_id,r.title role_title,t.status attendance_status,t.checked_in_at,t.checked_out_at,CASE WHEN t.checked_in_at IS NOT NULL AND t.checked_out_at IS NOT NULL THEN ROUND((julianday(t.checked_out_at)-julianday(t.checked_in_at))*24,2) ELSE NULL END hours_worked,w.assignment_id standby FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.event_id=? ORDER BY CASE a.status WHEN 'requested' THEN 0 WHEN 'confirmed' THEN 1 ELSE 2 END,r.tier DESC,a.created_at ASC").bind(eventId).all(),
     env.DB.prepare("SELECT u.id,u.name,u.surname,u.mobile,u.tier,u.region,r.id role_id,r.title role_title,CASE WHEN COALESCE(availability.available,1)=1 THEN 1 ELSE 0 END available,CASE WHEN trim(COALESCE(u.region,''))<>'' AND lower(trim(u.region))=lower(trim(COALESCE(target_event.city,''))) THEN 1 ELSE 0 END region_match,CASE WHEN EXISTS (SELECT 1 FROM shift_assignments overlap_assignment JOIN events overlap_event ON overlap_event.id=overlap_assignment.event_id WHERE overlap_assignment.user_id=u.id AND overlap_assignment.status='confirmed' AND overlap_event.id<>target_event.id AND overlap_event.status IN ('open','closed') AND datetime(overlap_event.starts_at)<datetime("+targetEnd+") AND datetime("+suggestionEnd+")>datetime(target_event.starts_at)) THEN 1 ELSE 0 END overlap FROM event_roles r JOIN events target_event ON target_event.id=r.event_id JOIN users u ON u.role='staff' AND u.status='active' AND u.tier>=r.tier LEFT JOIN staff_availability availability ON availability.user_id=u.id AND availability.day_of_week=? LEFT JOIN shift_assignments a ON a.event_id=r.event_id AND a.user_id=u.id AND a.status IN ('requested','confirmed') WHERE r.event_id=? AND a.id IS NULL ORDER BY overlap ASC,available DESC,region_match DESC,u.tier DESC,u.name LIMIT 30").bind(weekday,eventId).all(),
     env.DB.prepare("SELECT id,name,surname FROM users WHERE role='supervisor' AND status='active' ORDER BY name,surname").all()
   ]);
@@ -902,12 +903,23 @@ async function standbyAssignment(env,actor,id){
   await audit(env,actor,'assignment.standby','assignment',id,'');
   return respond({ok:true});
 }
+function databaseTimeMillis(value){
+  const text=String(value||'');
+  return new Date(text.includes('T')?text:text.replace(' ','T')+'Z').getTime();
+}
+function attendanceHours(checkedInAt,checkedOutAt){
+  const start=databaseTimeMillis(checkedInAt),end=databaseTimeMillis(checkedOutAt);
+  return Number.isFinite(start)&&Number.isFinite(end)&&end>=start?Math.round((end-start)/36000)/100:null;
+}
 async function staffCheckIn(request,env,user,eventId){
   await ensureOperationsSchema(env);
   if(user.role!=='staff'||!await member(env,eventId,user.id))return respond({error:'Only confirmed staff can check in to this event.'},403);
-  const event=await env.DB.prepare('SELECT id,title,status,supervisor_id,starts_at,checkin_lat,checkin_lng,checkin_radius_m FROM events WHERE id=?').bind(eventId).first();
-  if(!event||event.status==='cancelled'||event.status==='completed')return respond({error:'Check-in is not available for this event.'},400);
-  if(eventDayKey(event.starts_at)!==eventDayKey(new Date().toISOString()))return respond({error:'Self check-in opens on the event day.'},400);
+  const event=await env.DB.prepare("SELECT e.id,e.title,e.status,e.supervisor_id,e.starts_at,e.call_time,e.venue,e.city,e.checkin_lat,e.checkin_lng,e.checkin_radius_m,s.email supervisor_email,s.name supervisor_name FROM events e LEFT JOIN users s ON s.id=e.supervisor_id AND s.status='active' WHERE e.id=?").bind(eventId).first();
+  if(!event||!['open','closed'].includes(event.status))return respond({error:'Check-in is not available for this event.'},400);
+  const callAt=databaseTimeMillis(event.call_time||event.starts_at);
+  if(!Number.isFinite(callAt))return respond({error:'This event has an invalid call time. Please contact your supervisor.'},400);
+  if(Date.now()<callAt-60*60*1000)return respond({error:'Self check-in opens 60 minutes before your call time.'},400);
+  const late=Date.now()>callAt+10*60*1000,status=late?'late':'checked_in';
   const fenced=Number.isFinite(Number(event.checkin_lat))&&Number.isFinite(Number(event.checkin_lng))&&Number.isFinite(Number(event.checkin_radius_m));
   let note='Self check-in';
   if(fenced){
@@ -918,16 +930,52 @@ async function staffCheckIn(request,env,user,eventId){
     if(distance>radius)return respond({error:'You are outside the event check-in area. Please check in once you are at the venue.'},403);
     note='Self check-in · location verified ('+Math.round(distance)+' m from venue; '+Math.round(accuracy)+' m accuracy)';
   }
-  const saved=await env.DB.prepare("INSERT OR IGNORE INTO attendance (event_id,user_id,status,note,recorded_by,recorded_at) VALUES (?,?,'checked_in',?,?,CURRENT_TIMESTAMP)").bind(eventId,user.id,note,user.id).run();
+  const saved=await env.DB.prepare("INSERT OR IGNORE INTO attendance (event_id,user_id,status,note,recorded_by,recorded_at,checked_in_at) VALUES (?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(eventId,user.id,status,note,user.id).run();
   if(!Number(saved.meta?.changes||0)){
-    const attendance=await env.DB.prepare('SELECT status FROM attendance WHERE event_id=? AND user_id=?').bind(eventId,user.id).first();
-    return respond({ok:true,status:attendance?.status||'checked_in',alreadyCheckedIn:true});
+    const attendance=await env.DB.prepare('SELECT status,checked_in_at,checked_out_at FROM attendance WHERE event_id=? AND user_id=?').bind(eventId,user.id).first();
+    return respond({ok:true,status:attendance?.status||status,alreadyCheckedIn:true,checkedInAt:attendance?.checked_in_at||null,checkedOutAt:attendance?.checked_out_at||null});
   }
-  await audit(env,user,'attendance.self_checked_in','event',eventId,fenced?'Location verified self check-in':'Self check-in');
-  if(event.supervisor_id&&Number(event.supervisor_id)!==Number(user.id))await push(env,event.supervisor_id,'Crew check-in: '+event.title,user.name+' '+user.surname+' has checked in.','/');
-  return respond({ok:true,status:'checked_in',locationVerified:fenced});
-} 
-async function recordAttendance(request,env,user,eventId){await ensureOperationsSchema(env);const body=await request.json(),staffUserId=Number(body.staffUserId),status=String(body.status||'');if(!['checked_in','late','no_show'].includes(status)||!await member(env,eventId,staffUserId))return respond({error:'Choose a confirmed crew member and valid attendance status.'},400);await env.DB.prepare("INSERT INTO attendance (event_id,user_id,status,note,recorded_by,recorded_at) VALUES (?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(event_id,user_id) DO UPDATE SET status=excluded.status,note=excluded.note,recorded_by=excluded.recorded_by,recorded_at=CURRENT_TIMESTAMP").bind(eventId,staffUserId,status,String(body.note||'').slice(0,500),user.id).run();await audit(env,user,'attendance.recorded','event',eventId,status+' for user '+staffUserId);return respond({ok:true});}
+  await audit(env,user,'attendance.self_checked_in','event',eventId,(late?'Late ':'')+(fenced?'location verified self check-in':'self check-in'));
+  if(event.supervisor_id&&Number(event.supervisor_id)!==Number(user.id)){
+    const description=user.name+' '+user.surname+' has checked in'+(late?' late':'')+'.';
+    if(event.supervisor_email)await email(env,event.supervisor_id,'Crew check-in: '+event.title,eventEmailBody(description,event),event.supervisor_email,event.supervisor_name);
+    await push(env,event.supervisor_id,'Crew check-in: '+event.title,description,'/');
+  }
+  return respond({ok:true,status,late,locationVerified:fenced,checkedInAt:new Date().toISOString()});
+}
+async function staffCheckOut(env,user,eventId){
+  await ensureOperationsSchema(env);
+  if(user.role!=='staff'||!await member(env,eventId,user.id))return respond({error:'Only confirmed staff can check out of this event.'},403);
+  const event=await env.DB.prepare("SELECT e.id,e.title,e.status,e.supervisor_id,e.starts_at,e.call_time,e.venue,e.city,s.email supervisor_email,s.name supervisor_name,t.status attendance_status,t.checked_in_at,t.checked_out_at FROM events e LEFT JOIN users s ON s.id=e.supervisor_id AND s.status='active' LEFT JOIN attendance t ON t.event_id=e.id AND t.user_id=? WHERE e.id=?").bind(user.id,eventId).first();
+  if(!event||event.status==='cancelled')return respond({error:'Check-out is not available for this event.'},400);
+  if(!event.checked_in_at)return respond({error:'Check in before checking out.'},409);
+  if(event.checked_out_at)return respond({ok:true,alreadyCheckedOut:true,status:event.attendance_status,hoursWorked:attendanceHours(event.checked_in_at,event.checked_out_at),checkedOutAt:event.checked_out_at});
+  const checkout=await env.DB.prepare('UPDATE attendance SET checked_out_at=CURRENT_TIMESTAMP,recorded_by=?,recorded_at=CURRENT_TIMESTAMP WHERE event_id=? AND user_id=? AND checked_in_at IS NOT NULL AND checked_out_at IS NULL RETURNING checked_out_at').bind(user.id,eventId,user.id).first();
+  if(!checkout)return respond({error:'Your check-out has already been recorded. Refresh and try again.'},409);
+  const hoursWorked=attendanceHours(event.checked_in_at,checkout.checked_out_at);
+  await audit(env,user,'attendance.self_checked_out','event',eventId,'Self check-out');
+  if(event.supervisor_id&&Number(event.supervisor_id)!==Number(user.id)){
+    const description=user.name+' '+user.surname+' has checked out'+(hoursWorked===null?'': ' after '+hoursWorked.toFixed(2)+' hours')+'.';
+    if(event.supervisor_email)await email(env,event.supervisor_id,'Crew check-out: '+event.title,eventEmailBody(description,event),event.supervisor_email,event.supervisor_name);
+    await push(env,event.supervisor_id,'Crew check-out: '+event.title,description,'/');
+  }
+  return respond({ok:true,status:event.attendance_status,hoursWorked,checkedOutAt:checkout.checked_out_at});
+}
+async function recordAttendance(request,env,user,eventId){
+  await ensureOperationsSchema(env);
+  const body=await request.json(),staffUserId=Number(body.staffUserId),status=String(body.status||''),note=safeText(body.note||'',500);
+  if(!['checked_in','late','no_show'].includes(status)||!Number.isInteger(staffUserId)||!await member(env,eventId,staffUserId))return respond({error:'Choose a confirmed crew member and valid attendance status.'},400);
+  if(note===null)return respond({error:'Attendance notes may not contain special characters such as < or >.'},400);
+  const target=await env.DB.prepare("SELECT u.id,u.name,u.email,e.title,e.venue,e.city,e.starts_at,e.call_time FROM users u JOIN shift_assignments a ON a.user_id=u.id AND a.event_id=? AND a.status='confirmed' JOIN events e ON e.id=a.event_id WHERE u.id=?").bind(eventId,staffUserId).first();
+  if(!target)return respond({error:'Confirmed crew member not found.'},404);
+  const checkedInAt=['checked_in','late'].includes(status)?new Date().toISOString():null;
+  await env.DB.prepare("INSERT INTO attendance (event_id,user_id,status,note,recorded_by,recorded_at,checked_in_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(event_id,user_id) DO UPDATE SET status=excluded.status,note=excluded.note,recorded_by=excluded.recorded_by,recorded_at=excluded.recorded_at,checked_in_at=COALESCE(attendance.checked_in_at,excluded.checked_in_at)").bind(eventId,staffUserId,status,note,user.id,new Date().toISOString(),checkedInAt).run();
+  await audit(env,user,'attendance.recorded','event',eventId,status+' recorded');
+  const message='A supervisor recorded your attendance as '+status.replace('_',' ')+'.';
+  await email(env,staffUserId,'Attendance updated: '+target.title,eventEmailBody(message,target),target.email,target.name);
+  await push(env,staffUserId,'Attendance updated: '+target.title,message,'/');
+  return respond({ok:true});
+}
 async function promoteStandbyAssignment(env,actor,id){
   await ensureOperationsSchema(env);
   if(!await canManageAssignment(env,actor,id))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this assignment.'},403);

@@ -47,3 +47,5 @@ for(const marker of ['event_action_locks','checkin_radius_m','eventDayKey(event.
 const registrationVersion=app.match(/\/sw\.js\?v=(\d+)/),cacheVersion=serviceWorker.match(/const CACHE=['"]troopcloud-shell-v(\d+)['"]/);
 if(!registrationVersion||!cacheVersion||registrationVersion[1]!==cacheVersion[1])fail('app.js and sw.js service-worker cache versions do not match');
 console.log('Verified TroopCloud public assets, active registration flow, venue check-in safeguards, service-worker shell and Worker syntax.');
+
+// Release checks run on every build.

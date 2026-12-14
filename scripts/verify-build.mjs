@@ -52,8 +52,11 @@ for(const marker of ['id="privacyAccepted"','id="sendRegistrationOtp"','id="show
 for(const marker of ['id="showResetPassword"','id="showSetupPassword"'])if(!app.includes(marker))fail('app.js is missing password visibility control '+marker);
 for(const marker of ['navigator.geolocation.getCurrentPosition','data-tc-geofence'])if(!eventDayTools.includes(marker))fail('troopcloud-event-day.js is missing venue check-in control '+marker);
 for(const marker of ['event_action_locks','checkin_radius_m','eventDayKey(event.starts_at)!==eventDayKey(new Date().toISOString())'])if(!worker.includes(marker))fail('worker.js is missing release-safety control '+marker);
-const registrationVersion=app.match(/\/sw\.js\?v=(\d+)/),cacheVersion=serviceWorker.match(/const CACHE=['"]troopcloud-shell-v(\d+)['"]/);
-if(!registrationVersion||!cacheVersion||registrationVersion[1]!==cacheVersion[1])fail('app.js and sw.js service-worker cache versions do not match');
+if(!app.includes('/sw.js?r='+RELEASE_ID))fail('app.js does not register this release service worker');
+if(!serviceWorker.includes("const CACHE='troopcloud-release-'+RELEASE"))fail('service worker cache is not isolated by release');
+if(registration.includes('Light mode enabled.')||registration.includes('Dark mode enabled.'))fail('appearance controls must not show mode-change notices');
+if(!registration.includes('data-theme-preference'))fail('appearance controls are missing');
+if(!existsSync(join(publicDir,'troopcloud-release.css')))fail('release visual baseline was not prepared');
 console.log('Verified TroopCloud public assets, active registration flow, venue check-in safeguards, service-worker shell and Worker syntax.');
 
 // Build configuration retry marker.

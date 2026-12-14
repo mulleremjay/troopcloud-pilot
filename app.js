@@ -21,7 +21,7 @@ const syncBrowserViewport=()=>{const phone=window.matchMedia('(max-width:680px)'
 syncBrowserViewport();window.addEventListener('resize',syncBrowserViewport,{passive:true});window.addEventListener('orientationchange',syncBrowserViewport,{passive:true});window.visualViewport?.addEventListener('resize',syncBrowserViewport,{passive:true});window.visualViewport?.addEventListener('scroll',syncBrowserViewport,{passive:true});
 window.addEventListener('beforeinstallprompt',event=>{event.preventDefault();pwaPrompt=event});
 window.addEventListener('appinstalled',()=>{pwaPrompt=null;notice('TroopCloud is installed on this device.');});
-if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js?v=71').catch(()=>{}));
+if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js?v=72').catch(()=>{}));
 const h=a=>a.join('');
 const dismissNotice=()=>{const n=document.querySelector('#notice');n.classList.remove('show');n.textContent=''};
 const notice=t=>{const n=document.querySelector('#notice');clearTimeout(noticeTimer);n.textContent=t;n.classList.remove('show');requestAnimationFrame(()=>n.classList.add('show'));noticeTimer=setTimeout(dismissNotice,3500)};

@@ -484,8 +484,8 @@ async function me(request,env) { const token=cookie(request,'tc_session'); if(!t
 
 async function events(env,user) {
   await ensureOperationsSchema(env);
-  // Staff only browse shifts which can still be requested. Confirmed work remains in My shifts.
-  const result=await env.DB.prepare("SELECT e.id,e.title,e.venue,e.starts_at,e.status,e.city,e.map_location,e.call_time,e.event_notes,e.image_key,e.supervisor_id,r.id role_id,r.title role_title,r.tier,r.capacity,(SELECT COUNT(*) FROM shift_assignments a WHERE a.role_id=r.id AND a.status='confirmed') assigned,(SELECT status FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? LIMIT 1) my_status FROM events e JOIN event_roles r ON r.event_id=e.id WHERE (?='supervisor' OR (e.status='open' AND datetime(e.starts_at)>datetime('now'))) ORDER BY e.starts_at,r.tier DESC").bind(user.id,user.role).all();
+  // Staff browse open future shifts, plus their own confirmed work while it is live and for 48 hours afterwards.
+  const result=await env.DB.prepare("SELECT e.id,e.title,e.venue,e.starts_at,e.status,e.city,e.map_location,e.call_time,e.event_notes,e.image_key,e.supervisor_id,r.id role_id,r.title role_title,r.tier,r.capacity,(SELECT COUNT(*) FROM shift_assignments a WHERE a.role_id=r.id AND a.status='confirmed') assigned,(SELECT status FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? LIMIT 1) my_status FROM events e JOIN event_roles r ON r.event_id=e.id WHERE (?='supervisor' OR (e.status='open' AND datetime(e.starts_at)>datetime('now')) OR EXISTS (SELECT 1 FROM shift_assignments confirmed WHERE confirmed.event_id=e.id AND confirmed.user_id=? AND confirmed.status='confirmed' AND e.status IN ('open','closed') AND datetime(e.starts_at)>=datetime('now','-48 hours'))) ORDER BY e.starts_at,r.tier DESC").bind(user.id,user.role,user.id).all();
   const ownerAccess=user.role==='supervisor'&&await hasOwnerAccess(env,user),grouped=new Map();
   for(const row of result.results){
     const privateBrief=ownerAccess||Number(row.supervisor_id)===Number(user.id)||row.my_status==='confirmed';

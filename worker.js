@@ -486,11 +486,11 @@ async function me(request,env) { const token=cookie(request,'tc_session'); if(!t
 async function events(env,user) {
   await ensureOperationsSchema(env);
   // Staff browse open future shifts, plus their own confirmed work while it is live and for 48 hours afterwards.
-  const result=await env.DB.prepare("SELECT e.id,e.title,e.venue,e.starts_at,e.status,e.city,e.map_location,e.call_time,e.event_notes,e.image_key,e.supervisor_id,r.id role_id,r.title role_title,r.tier,r.capacity,(SELECT COUNT(*) FROM shift_assignments a WHERE a.role_id=r.id AND a.status='confirmed') assigned,(SELECT status FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? LIMIT 1) my_status FROM events e JOIN event_roles r ON r.event_id=e.id WHERE (?='supervisor' OR (e.status='open' AND datetime(e.starts_at)>datetime('now')) OR EXISTS (SELECT 1 FROM shift_assignments confirmed WHERE confirmed.event_id=e.id AND confirmed.user_id=? AND confirmed.status='confirmed' AND e.status IN ('open','closed') AND datetime(e.starts_at)>=datetime('now','-48 hours'))) ORDER BY e.starts_at,r.tier DESC").bind(user.id,user.role,user.id).all();
+  const result=await env.DB.prepare("SELECT e.id,e.title,e.venue,e.starts_at,e.status,e.city,e.map_location,e.call_time,e.event_notes,e.image_key,e.supervisor_id,r.id role_id,r.title role_title,r.tier,r.capacity,(SELECT COUNT(*) FROM shift_assignments a WHERE a.role_id=r.id AND a.status='confirmed') assigned,(SELECT status FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? LIMIT 1) my_status,(SELECT cancel_reason FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? LIMIT 1) my_cancel_reason FROM events e JOIN event_roles r ON r.event_id=e.id WHERE (?='supervisor' OR (e.status='open' AND datetime(e.starts_at)>datetime('now')) OR EXISTS (SELECT 1 FROM shift_assignments confirmed WHERE confirmed.event_id=e.id AND confirmed.user_id=? AND confirmed.status='confirmed' AND e.status IN ('open','closed') AND datetime(e.starts_at)>=datetime('now','-48 hours'))) ORDER BY e.starts_at,r.tier DESC").bind(user.id,user.id,user.role,user.id).all();
   const ownerAccess=user.role==='supervisor'&&await hasOwnerAccess(env,user),grouped=new Map();
   for(const row of result.results){
     const privateBrief=ownerAccess||Number(row.supervisor_id)===Number(user.id)||row.my_status==='confirmed';
-    if(!grouped.has(row.id))grouped.set(row.id,{id:row.id,title:row.title,venue:row.venue,startsAt:row.starts_at,status:row.status,city:row.city,mapLocation:row.map_location,callTime:privateBrief?row.call_time:null,notes:privateBrief?row.event_notes:'',hasImage:Boolean(row.image_key),supervisorId:row.supervisor_id,myStatus:row.my_status,roles:[]});
+    if(!grouped.has(row.id))grouped.set(row.id,{id:row.id,title:row.title,venue:row.venue,startsAt:row.starts_at,status:row.status,city:row.city,mapLocation:row.map_location,callTime:privateBrief?row.call_time:null,notes:privateBrief?row.event_notes:'',hasImage:Boolean(row.image_key),supervisorId:row.supervisor_id,myStatus:row.my_status,myCancelReason:row.my_cancel_reason,roles:[]});
     grouped.get(row.id).roles.push({id:row.role_id,title:row.role_title,tier:row.tier,capacity:row.capacity,assigned:row.assigned});
   }
   return respond({events:[...grouped.values()]});
@@ -530,11 +530,23 @@ async function saveProfile(request,env,user) {
 }
 async function join(request,env,user,eventId) {
   if(user.role==='supervisor')return respond({error:'Supervisor accounts manage staffing and cannot request staff roles. Assign yourself as the event supervisor from the roster.'},403);
-  const body=await request.json(), role=await env.DB.prepare("SELECT r.*,e.title event_title,e.venue,e.city,e.starts_at,e.call_time FROM event_roles r JOIN events e ON e.id=r.event_id WHERE r.id=? AND r.event_id=? AND e.status='open' AND datetime(e.starts_at)>datetime('now')").bind(body.roleId,eventId).first();
+  if(await tooMany(env,request,'shift-request',20,300,String(user.id)))return tooManyResponse();
+  const body=await request.json().catch(()=>({})), role=await env.DB.prepare("SELECT r.*,e.title event_title,e.venue,e.city,e.starts_at,e.call_time FROM event_roles r JOIN events e ON e.id=r.event_id WHERE r.id=? AND r.event_id=? AND e.status='open' AND datetime(e.starts_at)>datetime('now')").bind(body.roleId,eventId).first();
   if(!role)return respond({error:'This role is unavailable because recruitment has closed or the event has already started.'},400); if(user.tier<role.tier)return respond({error:'This role requires Tier '+role.tier+'.'},403);
+  const existing=await env.DB.prepare("SELECT id,status,cancel_reason FROM shift_assignments WHERE event_id=? AND user_id=?").bind(eventId,user.id).first();
   const count=await env.DB.prepare("SELECT COUNT(*) AS total FROM shift_assignments WHERE role_id=? AND status='confirmed'").bind(role.id).first(); if(count.total>=role.capacity)return respond({error:'That role has filled.'},409);
-  try { await env.DB.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,?,?,'requested')").bind(eventId,role.id,user.id).run(); } catch { return respond({error:'You already have an application for this event.'},409); }
-  await email(env,user.id,'Shift request received: '+role.event_title,eventEmailBody('Your request has been received and is waiting for supervisor approval. You will receive another update when a decision has been made.',role,role.title),user.email); await email(env,null,'New shift request: '+role.event_title,eventEmailBody(user.name+' '+user.surname+' has requested the '+role.title+' role (Tier '+user.tier+'). Please review the request and roster availability in TroopCloud.',role,role.title),env.SUPERVISOR_EMAIL); await pushSupervisors(env,'New shift request: '+role.event_title,user.name+' '+user.surname+' requested '+role.title+'.','/'); return respond({ok:true});
+  if(existing){
+    if(existing.status!=='cancelled')return respond({error:'You already have an application for this event.'},409);
+    if(String(existing.cancel_reason||'').startsWith('Removed by supervisor')||String(existing.cancel_reason||'').startsWith('Account deactivated'))return respond({error:'A supervisor removed you from this event. Please contact them if you would like to return.'},403);
+    await env.DB.prepare("UPDATE shift_assignments SET role_id=?,status='requested',cancel_reason=NULL WHERE id=? AND status='cancelled'").bind(role.id,existing.id).run();
+  }else{
+    try{await env.DB.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,?,?,'requested')").bind(eventId,role.id,user.id).run()}catch{return respond({error:'You already have an application for this event.'},409)}
+  }
+  await audit(env,user,'shift.requested','event',eventId,'Shift request submitted');
+  await email(env,user.id,'Shift request received: '+role.event_title,eventEmailBody('Your request has been received and is waiting for supervisor approval. You will receive another update when a decision has been made.',role,role.title),user.email);
+  await email(env,null,'New shift request: '+role.event_title,eventEmailBody(user.name+' '+user.surname+' has requested the '+role.title+' role (Tier '+user.tier+'). Please review the request and roster availability in TroopCloud.',role,role.title),env.SUPERVISOR_EMAIL);
+  await pushSupervisors(env,'New shift request: '+role.event_title,user.name+' '+user.surname+' requested '+role.title+'.','/');
+  return respond({ok:true});
 }
 async function cancel(request,env,user,eventId) {
   const body=await request.json().catch(()=>({})), assignment=await env.DB.prepare("SELECT a.id,e.title,e.venue,e.city,e.call_time,e.status event_status,e.starts_at,r.title role_title FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.event_id=? AND a.user_id=? AND a.status IN ('requested','confirmed')").bind(eventId,user.id).first();

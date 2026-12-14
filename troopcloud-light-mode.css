@@ -1,0 +1,58 @@
+/* Complete blue-and-white light system for supervisor, owner and crew workspaces. */
+:root[data-theme="light"]{
+  --night:#f3f8ff;--panel:#fff;--panel-2:#f6faff;--line:#c7d9eb;
+  --text:#102d4a;--muted:#55718b;--ink:#102d4a;--ink-2:#204d76;--ink-3:#e9f3ff;
+  --ice:#f5f9ff;--blue:#176de8;--blue-2:#176de8;--mint:#176de8;--green:#176de8;
+}
+:root[data-theme="light"] body{
+  background:radial-gradient(circle at 6% -8%,#ddecff 0,transparent 34%),radial-gradient(circle at 96% 2%,#eef6ff 0,transparent 31%),#f3f8ff;
+}
+
+/* Navigation and tabs use one clear blue selection state. */
+:root[data-theme="light"] :is(.tabs,.manage-tabs,.event-tabs){background:#e8f1fb!important;border-color:#c7d9eb!important}
+:root[data-theme="light"] :is(.tabs button,.manage-tabs button,.event-tabs button){background:#fff!important;border-color:#c7d9eb!important;color:#385b7b!important}
+:root[data-theme="light"] :is(.tabs button.active,.manage-tabs button.active,.event-tabs button.active){background:#176de8!important;border-color:#176de8!important;color:#fff!important;box-shadow:0 7px 16px rgba(23,109,232,.20)!important}
+:root[data-theme="light"] .bottom button.active{background:#e4efff!important;border-color:#b6d2f1!important;color:#176de8!important}
+:root[data-theme="light"] .bottom button .nav-cloud{background:linear-gradient(135deg,#176de8,#62a6ff)!important}
+:root[data-theme="light"] .bottom button.active .nav-cloud{background:#176de8!important;filter:drop-shadow(0 3px 8px rgba(23,109,232,.28))!important}
+
+/* Supervisor and owner workspaces. */
+:root[data-theme="light"] :is(.manage-workspace-head p,.manage-block-head p,.manage-staff-results-head,.manage-staff-tools label,.manage-profile-head p,.manage-profile-controls label,.event-filter,.tc-role-why){color:#55718b!important}
+:root[data-theme="light"] :is(.manage-summary span,.manage-count,.manage-block,.manage-approval,.manage-event-card,.manage-staff-directory,.manage-staff-card,.manage-profile-metrics>div,.manage-profile-controls form,.manage-profile-access,.manage-empty,.tc-shift-card){
+  background:#fff!important;border-color:#c7d9eb!important;color:#102d4a!important;box-shadow:0 8px 20px rgba(33,74,115,.07)!important;
+}
+:root[data-theme="light"] :is(.manage-summary b,.manage-count,.manage-event-card h3,.manage-approval b,.manage-staff-main b,.manage-profile-metrics b,.manage-profile-access b,.manage-empty b,.event-upcoming .role strong){color:#102d4a!important}
+:root[data-theme="light"] :is(.manage-approval span,.manage-event-card p,.manage-event-roles small,.manage-staff-main span,.manage-staff-main small,.manage-staff-meta small,.manage-profile-metrics span,.event-upcoming .role small){color:#55718b!important}
+:root[data-theme="light"] :is(.manage-event-roles span,.manage-event-status,.manage-staff-status,.manage-staff-open,.tc-rating-unavailable){
+  background:#edf5ff!important;border-color:#bfd6ef!important;color:#1b5d9f!important;
+}
+:root[data-theme="light"] :is(.manage-event-status.attention,.manage-event-status.complete,.manage-event-status.cancelled,.manage-staff-status.disabled){
+  background:#e4efff!important;border-color:#a8c9eb!important;color:#165995!important;
+}
+:root[data-theme="light"] :is(.manage-staff-card:hover,.manage-staff-card:focus-visible,.manage-event-card:hover){
+  background:#f4f8ff!important;border-color:#82afe0!important;box-shadow:0 10px 24px rgba(23,109,232,.11)!important;
+}
+:root[data-theme="light"] :is(.manage-staff-tools input,.manage-staff-tools select,.manage-profile-controls select,.event-filter select){
+  background:#fff!important;color:#102d4a!important;border-color:#a9c4df!important;color-scheme:light!important;
+}
+:root[data-theme="light"] .event-filter select{background-image:linear-gradient(45deg,transparent 50%,#176de8 50%),linear-gradient(135deg,#176de8 50%,transparent 50%)!important}
+:root[data-theme="light"] .manage-profile-avatar{background:linear-gradient(145deg,#176de8,#69a9ff)!important;border-color:#9bc5ee!important;color:#fff!important}
+
+/* Shift, role and chat surfaces that otherwise retain dark component backgrounds. */
+:root[data-theme="light"] :is(.role,.role-builder,.tc-shift-card,.tc-rating-unavailable,.event-upcoming .role){background:#fff!important;border-color:#c7d9eb!important;color:#102d4a!important}
+:root[data-theme="light"] :is(.event-chat,.chat-header,.chat-feed,.chat-compose,.chat-presence,.event-chat:fullscreen,.event-chat.chat-fullscreen){
+  background:#f8fbff!important;border-color:#c7d9eb!important;color:#102d4a!important;
+}
+:root[data-theme="light"] :is(.chat-compose input:not([type=file]),.chat-presence select){background:#fff!important;color:#102d4a!important;border-color:#b7cfe6!important}
+:root[data-theme="light"] :is(.chat-bubble,.chat-reaction,.chat-reaction-add,.chat-reaction-tray,.chat-emoji-tray,.chat-expand){
+  background:#eaf3ff!important;color:#173f65!important;border-color:#c2d9ef!important;
+}
+:root[data-theme="light"] :is(.chat-bubble.mine,.chat-reaction.mine){background:#dfeeff!important;color:#123f6b!important;border-color:#aecdec!important}
+:root[data-theme="light"] :is(.chat-header small,.chat-bubble small,.chat-bubble b,.peer-chat small,.peer-chat>i,.chat-photo-button,.chat-emoji-button){color:#55718b!important}
+:root[data-theme="light"] :is(.peer-chat,.peer-chat:hover){background:#edf5ff!important;color:#174f84!important;border-color:#b8d2eb!important}
+:root[data-theme="light"] :is(.peer-chat-icon,.chat-avatar,.chat-member-fallback){background:linear-gradient(145deg,#176de8,#69a9ff)!important}
+:root[data-theme="light"] .file-action span,:root[data-theme="light"] .profile-action-row .action{background:#fff!important;color:#176de8!important;border-color:#a9c7e6!important}
+
+/* Footer and utility surfaces remain restrained blue on white. */
+:root[data-theme="light"] :is(.privacy-link,.about-link){color:#176de8!important}
+:root[data-theme="light"] .privacy-consent-action{background:#edf5ff!important;border-color:#c7d9eb!important}

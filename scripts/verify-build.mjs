@@ -48,4 +48,4 @@ const registrationVersion=app.match(/\/sw\.js\?v=(\d+)/),cacheVersion=serviceWor
 if(!registrationVersion||!cacheVersion||registrationVersion[1]!==cacheVersion[1])fail('app.js and sw.js service-worker cache versions do not match');
 console.log('Verified TroopCloud public assets, active registration flow, venue check-in safeguards, service-worker shell and Worker syntax.');
 
-// Release checks run on every build.
+// Build configuration retry marker.

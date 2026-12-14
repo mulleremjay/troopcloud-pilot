@@ -59,9 +59,10 @@ if(registration.includes('Light mode enabled.')||registration.includes('Dark mod
 if(!registration.includes('data-theme-preference'))fail('staff appearance controls are missing');
 if(!manageWorkspace.includes('supervisor-profile-dashboard')||!manageWorkspace.includes('profile-appearance'))fail('supervisor and owner appearance controls are missing');
 if(!app.includes('Emjay Muller leads the UI/UX and coding prompts')||!app.includes('protected through Cloudflare')||!app.includes('HOW TO USE TROOPCLOUD'))fail('About content is incomplete');
+if(!app.includes('my-shifts-page')||!app.includes('my-shift-card'))fail('My shifts workspace is incomplete');
 if(!existsSync(join(publicDir,'troopcloud-release.css')))fail('release visual baseline was not prepared');
 const lightMode=read(join(publicDir,'troopcloud-light-mode.css'));
-for(const selector of ['.manage-block','.event-filter select','.event-chat','.tabs button.active','.privacy-document','.section>:not(.event'])if(!lightMode.includes(selector))fail('light mode coverage is missing '+selector);
+for(const selector of ['.manage-block','.event-filter select','.event-chat','.tabs button.active','.privacy-document','.section>:not(.event','.my-shift-card'])if(!lightMode.includes(selector))fail('light mode coverage is missing '+selector);
 if(!lightMode.includes('.back{'))fail('light mode must keep page back controls transparent');
 if(/(?:#0b223d|#102b49|#0a1a30|#091b31|#0a1930|#142b4d)/i.test(lightMode))fail('light mode must not introduce a known dark surface shade');
 console.log('Verified TroopCloud public assets, active registration flow, venue check-in safeguards, service-worker shell and Worker syntax.');

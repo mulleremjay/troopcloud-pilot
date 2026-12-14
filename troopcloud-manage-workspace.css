@@ -202,3 +202,20 @@
 
 /* Leadership feedback is interpreted, not left as an unexplained score. */
 .supervisor-rating-label{margin:0 0 10px;color:#bfe8dc;font-size:15px;font-weight:800}
+
+
+/* My shifts uses the same workspace/card language as Manage. */
+.my-shifts-page{max-width:1120px!important;margin-inline:auto}
+.my-shifts-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin:6px 0 26px}
+.my-shifts-head h2{margin:5px 0 7px;font-size:clamp(28px,3vw,38px);letter-spacing:-1.5px}
+.my-shifts-head p{margin:0;color:#a8c4df;line-height:1.5}
+.my-shifts-list{display:grid;gap:14px}
+.my-shift-card{display:flex;min-width:0;flex-direction:column;gap:16px;padding:18px;border:1px solid rgba(114,178,222,.25);border-radius:18px;background:rgba(4,21,43,.38);transition:border-color .2s ease,transform .2s ease}
+.my-shift-card:hover{border-color:rgba(102,222,195,.42);transform:translateY(-1px)}
+.my-shift-card header{display:flex;align-items:flex-start;justify-content:space-between;gap:13px}
+.my-shift-card header>div{min-width:0}
+.my-shift-card h3{margin:5px 0 6px;color:#f2f8ff;font-size:20px;line-height:1.15;overflow-wrap:anywhere}
+.my-shift-card p{margin:0;color:#a7c5e1;font-size:12px;line-height:1.45}
+.my-shift-status{display:inline-flex;align-items:center;justify-content:center;min-height:27px;padding:4px 9px;border:1px solid rgba(109,204,183,.4);border-radius:999px;color:#8ee8d1;background:rgba(52,159,136,.16);font-size:10px;font-weight:800;white-space:nowrap}
+.my-shift-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;padding-top:13px;border-top:1px solid rgba(105,177,223,.18);color:#a7c5e1;font-size:12px}
+@media(max-width:680px){.my-shifts-head{align-items:flex-start;flex-direction:column;margin-bottom:20px}.my-shift-card{padding:16px}.my-shift-card header{flex-direction:column}.my-shift-footer{align-items:stretch;flex-direction:column}.my-shift-footer .action{width:100%}}

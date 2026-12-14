@@ -98,3 +98,11 @@
 :root[data-theme="light"] .back{
   background:transparent!important;border-color:transparent!important;box-shadow:none!important;color:#176de8!important;padding-left:0!important;
 }
+
+:root[data-theme="light"] .my-shifts-head p{color:#55718b!important}
+:root[data-theme="light"] .my-shift-card{background:#fff!important;border-color:#c7d9eb!important;color:#102d4a!important;box-shadow:0 8px 20px rgba(33,74,115,.07)!important}
+:root[data-theme="light"] .my-shift-card:hover{background:#f4f8ff!important;border-color:#82afe0!important;box-shadow:0 10px 24px rgba(23,109,232,.11)!important}
+:root[data-theme="light"] .my-shift-card h3{color:#102d4a!important}
+:root[data-theme="light"] :is(.my-shift-card p,.my-shift-footer){color:#55718b!important}
+:root[data-theme="light"] .my-shift-footer{border-color:#d7e4f0!important}
+:root[data-theme="light"] .my-shift-status{background:#edf5ff!important;border-color:#bfd6ef!important;color:#1b5d9f!important}

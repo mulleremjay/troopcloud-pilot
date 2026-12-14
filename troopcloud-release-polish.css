@@ -1,0 +1,102 @@
+/* Release-quality visual pass — loaded after every feature stylesheet. */
+:root{
+  --tc-focus:#2f83ff;
+  --tc-control-radius:12px;
+  --tc-control-height:44px;
+}
+html{background:var(--night)}
+body{min-width:320px}
+button,.action,.outline,.back,.badge,.install-mini{
+  min-height:var(--tc-control-height);
+  max-width:100%;
+  align-items:center;
+  justify-content:center;
+  line-height:1.18;
+}
+.action,.outline,.back,.badge,.install-mini{display:inline-flex}
+.action,.outline,.back{white-space:normal;text-align:center}
+.profile-strip,.staff-actions,.event-admin,.event-detail-actions,.manage-event-actions,.manage-staff-actions,.manage-profile-controls,.manage-profile-access,.tc-shift-actions,.tc-today-actions,.schedule-actions,.today-actions,.headcount-actions,.header-actions{
+  gap:10px;
+  align-items:center;
+}
+.profile-strip,.staff-actions,.event-admin,.event-detail-actions,.manage-event-actions,.manage-staff-actions,.manage-profile-controls,.manage-profile-access,.tc-shift-actions,.tc-today-actions,.schedule-actions,.today-actions{
+  flex-wrap:wrap;
+}
+.form-grid>*{min-width:0}
+.form-grid input,.form-grid select,.form-section textarea{width:100%;min-width:0}
+.event-detail-actions .action,.manage-event-actions .action,.manage-staff-actions .action,.profile-strip .action,.staff-actions .action,.tc-shift-actions .action{flex:1 1 154px}
+:where(button,a,input,select,textarea):focus-visible{outline:3px solid color-mix(in srgb,var(--tc-focus) 78%,white);outline-offset:2px}
+.footer-links{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:5px}
+.privacy-link,.about-link{
+  appearance:none;border:0;background:transparent;padding:2px 0;min-height:auto;
+  color:var(--blue-2);font:700 12px/1.3 inherit;letter-spacing:.01em;text-decoration:none;cursor:pointer;
+}
+.privacy-link:hover,.about-link:hover{text-decoration:underline;text-underline-offset:3px}
+.about-link{color:var(--muted)}
+.brand-footer>div{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+.privacy-document a{overflow-wrap:anywhere}
+
+/* A calm, high-contrast light system that covers cards, controls, icons, navigation and overlays. */
+:root[data-theme="light"]{
+  color-scheme:light;
+  --night:#f2f6fb;--panel:#fff;--panel-2:#f7faff;--line:#cad9e8;
+  --text:#132d48;--muted:#58708a;--ink:#132d48;--ink-2:#244968;--ink-3:#e9f2fb;
+  --ice:#f5f9fe;--blue:#176de8;--blue-2:#176de8;--mint:#087c6d;--green:#087c6d;
+  --gold:#925e00;--danger:#b42e4e;
+}
+:root[data-theme="light"] body{
+  background:radial-gradient(circle at 6% -8%,#dceefe 0,transparent 33%),radial-gradient(circle at 96% 0,#ddf5ee 0,transparent 29%),#f2f6fb;
+  color:var(--text);
+}
+:root[data-theme="light"] :where(.auth-card,.panel,.event,.form-section,.section>:not(.event),.profile-strip,.event-detail,.event-detail-block,.event-notes,.event-roles,.about-grid article,.role-builder,.manage-staff-card,.manage-profile-metrics>div,.manage-profile-section,.tc-today-card,.tc-schedule-row,.tc-dialog,.tc-dialog>div,.modal,.sheet,.profile-photo-tools,.profile-photo-menu,.profile-photo-viewer,.chat-image-viewer){
+  background:#fff!important;color:var(--text)!important;border-color:#cad9e8!important;box-shadow:0 10px 26px rgba(30,67,105,.09)!important;
+}
+:root[data-theme="light"] :where(h1,h2,h3,h4,strong,b,.form-head h1,.section h2,.auth-card h1){color:var(--text)!important}
+:root[data-theme="light"] :where(.muted,.form-head p,.form-section>p,.field-help,.shift span,.event p,.role small,small,.about-page>p,.about-grid p,.manage-profile-head p,.manage-profile-metrics span){color:var(--muted)!important}
+:root[data-theme="light"] :where(label,.field){color:#31536f}
+:root[data-theme="light"] :where(input,textarea,select,.message-form input,.tc-dialog-input){
+  background:#fff!important;color:var(--text)!important;border-color:#aabfd3!important;box-shadow:none!important;
+}
+:root[data-theme="light"] :where(input,textarea,select):focus{border-color:#176de8!important;box-shadow:0 0 0 3px rgba(23,109,232,.15)!important}
+:root[data-theme="light"] :where(.tabs,.manage-toolbar,.event-admin,.event-detail-actions){background:transparent!important}
+:root[data-theme="light"] .tabs button{
+  background:#eaf1f8!important;border-color:#c7d8e8!important;color:#42617c!important;box-shadow:none!important;
+}
+:root[data-theme="light"] .tabs button.active{
+  background:#176de8!important;border-color:#176de8!important;color:#fff!important;box-shadow:0 7px 16px rgba(23,109,232,.20)!important;
+}
+:root[data-theme="light"] :where(.action,.chat-send,.headcount-actions button[data-attendance="checked_in"]){background:#087c6d!important;border-color:#087c6d!important;color:#fff!important}
+:root[data-theme="light"] :where(.action.outline,.outline,.back,.badge,.install-mini,.file-action span){
+  background:#fff!important;border-color:#9ebbd3!important;color:#155f8e!important;
+}
+:root[data-theme="light"] :where(.danger-action,.headcount-actions button[data-attendance="no_show"]){background:#fff1f3!important;border-color:#e6a6b4!important;color:#9b2140!important}
+:root[data-theme="light"] :where(.role,.bubble,.pending,.staff-row,.manage-approval,.manage-profile-shift,.notification-item,.tc-rating-unavailable){
+  background:#f3f8fd!important;border-color:#d3e0ec!important;color:var(--text)!important;
+}
+:root[data-theme="light"] :where(.bottom,.bottom::after){
+  background:rgba(249,252,255,.97)!important;border-color:#c8d8e8!important;box-shadow:0 -8px 24px rgba(29,67,105,.11)!important;
+}
+:root[data-theme="light"] .bottom button{background:transparent!important;color:#627991!important;border-color:transparent!important;box-shadow:none!important}
+:root[data-theme="light"] .bottom button.active{background:#e1f2ee!important;color:#087c6d!important;border-color:#b8ded6!important}
+:root[data-theme="light"] .bottom button :is(svg,path){stroke:currentColor!important;fill:none}
+:root[data-theme="light"] .bottom button .nav-cloud,:root[data-theme="light"] .bottom button .nav-icon{color:currentColor!important}
+:root[data-theme="light"] :where(.tc-dialog,.chat-header,.chat-feed,.chat-compose,.event-chat,.chat-image-toolbar){
+  background:#f8fbff!important;color:var(--text)!important;border-color:#cad9e8!important;
+}
+:root[data-theme="light"] :where(.chat-bubble){background:#eaf2fb!important;color:#173a5a!important;border-color:#c7d9e9!important}
+:root[data-theme="light"] :where(.chat-bubble.mine){background:#dff3ec!important;color:#123e37!important;border-color:#b8dfd5!important}
+:root[data-theme="light"] :where(.profile-photo-tools svg,.profile-photo-tools svg path,.nav-icon svg,.chat-photo-button svg){stroke:#17618d!important;color:#17618d!important}
+:root[data-theme="light"] .notice{background:linear-gradient(120deg,#e8f5ff,#f7fcff)!important;color:#173e5e!important;border-color:#afd0e8!important;box-shadow:0 14px 36px rgba(22,70,108,.16)!important}
+:root[data-theme="light"] .privacy-link{color:#17618d!important}
+:root[data-theme="light"] .about-link{color:#536f88!important}
+
+@media(max-width:680px){
+  .form-grid{grid-template-columns:1fr!important}
+  .event-detail-actions .action,.manage-event-actions .action,.manage-staff-actions .action,.profile-strip .action,.staff-actions .action,.tc-shift-actions .action{flex-basis:100%}
+  .profile-strip,.event-admin,.manage-event-actions,.manage-staff-actions,.manage-profile-controls,.manage-profile-access{align-items:stretch}
+  .bottom button{min-width:0;padding-inline:4px}
+  .privacy-link,.about-link{font-size:12px}
+}
+@media(prefers-reduced-motion:no-preference){
+  :root[data-theme] body,:root[data-theme] .panel,:root[data-theme] .event,:root[data-theme] .form-section,:root[data-theme] .bottom,:root[data-theme] .action,:root[data-theme] .tabs button{transition:background-color .16s ease,color .16s ease,border-color .16s ease,box-shadow .16s ease}
+}

@@ -56,3 +56,15 @@
 /* Footer and utility surfaces remain restrained blue on white. */
 :root[data-theme="light"] :is(.privacy-link,.about-link){color:#176de8!important}
 :root[data-theme="light"] .privacy-consent-action{background:#edf5ff!important;border-color:#c7d9eb!important}
+
+
+/* Shared light-mode edges: components loaded earlier cannot retain legacy teal or square tabs. */
+:root[data-theme="light"] :is(.action,.chat-send,.event-action){background:#176de8!important;border-color:#176de8!important;color:#fff!important;box-shadow:0 6px 14px rgba(23,109,232,.17)!important}
+:root[data-theme="light"] :is(.action.outline,.outline,.back,.badge,.install-mini,.outline-btn){background:#fff!important;border-color:#aac8e6!important;color:#176de8!important;box-shadow:none!important}
+:root[data-theme="light"] :is(.danger-action,.headcount-actions button[data-attendance="no_show"]){background:#edf5ff!important;border-color:#aac8e6!important;color:#176de8!important}
+:root[data-theme="light"] :is(.logo,.logo i,.auth-brand-copy strong,.auth-brand-copy strong span){color:#176de8!important}
+:root[data-theme="light"] .logo i{background:#176de8!important;color:#fff!important}
+:root[data-theme="light"] :is(.tabs,.manage-tabs,.event-tabs){display:flex!important;gap:6px!important;padding:5px!important;border:1px solid #c7d9eb!important;border-radius:14px!important}
+:root[data-theme="light"] :is(.tabs button,.manage-tabs button,.event-tabs button){flex:1 1 0!important;min-height:40px!important;padding:8px 10px!important;border:1px solid #d2e1ef!important;border-radius:10px!important}
+:root[data-theme="light"] :is(.tabs button.active,.manage-tabs button.active,.event-tabs button.active){border-color:#176de8!important}
+:root[data-theme="light"] :is(.event-action.joined,.badge){background:#edf5ff!important;color:#176de8!important;border-color:#bfd6ef!important}

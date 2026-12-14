@@ -101,7 +101,7 @@ async function api(request, env, url, ctx) {
   if (method === 'POST' && /\/api\/events\/\d+\/peer-feedback$/.test(path)) return peer(request, env, user, eventId);
   if (method === 'POST' && /\/api\/events\/\d+\/supervisor-feedback$/.test(path)) return supervisorFeedback(request,env,user,eventId);
   if (user.role === 'supervisor') {
-    const eventManagementRoute=/^\/api\/supervisor\/events\/\d+(?:\/(?:roster|crew-contacts|supervisor|update|roles|checkin-location|image|remind|status|complete|ratings|attendance))?$/.test(path);
+    const eventManagementRoute=/^\/api\/supervisor\/events\/\d+(?:\/(?:roster|crew-contacts|supervisor|update|roles|assign|checkin-location|image|remind|status|complete|ratings|attendance))?$/.test(path);
     const assignmentManagementRoute=/^\/api\/supervisor\/assignments\/\d+\/(?:approve|decline|standby|remove)$/.test(path);
     if(eventManagementRoute&&!await canManageEvent(env,user,eventId))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this event.'},403);
     if(assignmentManagementRoute&&!await canManageAssignment(env,user,lastNumber(path)))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this assignment.'},403);
@@ -135,6 +135,7 @@ async function api(request, env, url, ctx) {
     if (method === 'POST' && /\/api\/supervisor\/assignments\/\d+\/remove$/.test(path)) return removeAssignment(request,env,user,numberIn(path));
     if (method === 'POST' && path === '/api/supervisor/events') return createEvent(request, env, user);
     if (method === 'GET' && /\/api\/supervisor\/events\/\d+\/roster$/.test(path)) return roster(env, eventId);
+    if (method === 'POST' && /\/api\/supervisor\/events\/\d+\/assign$/.test(path)) return assignCrew(request,env,user,eventId);
     if (method === 'GET' && /\/api\/supervisor\/events\/\d+\/crew-contacts$/.test(path)) return crewContacts(env,user,eventId);
     if (method === 'POST' && /\/api\/supervisor\/events\/\d+\/supervisor$/.test(path)) return assignSupervisor(env, user, eventId);
     if (method === 'POST' && /\/api\/supervisor\/events\/\d+\/update$/.test(path)) return updateEvent(request, env, user, eventId);
@@ -538,6 +539,21 @@ async function saveProfile(request,env,user) {
   await env.DB.prepare("UPDATE users SET name=?,surname=?,mobile=?,region=?,has_transport=?,emergency_name=?,emergency_phone=?,event_experience=?,profile_completed=1,terms_accepted_at=COALESCE(terms_accepted_at,CURRENT_TIMESTAMP) WHERE id=?").bind(name,surname,mobile,region,body.hasTransport?1:0,emergencyName,emergencyPhone,experience,user.id).run();
   return respond({ok:true});
 }
+let eventEndsAtColumn;
+async function eventsHaveEndsAt(env){
+  if(eventEndsAtColumn!==undefined)return eventEndsAtColumn;
+  try{
+    const columns=await env.DB.prepare('PRAGMA table_info(events)').all();
+    eventEndsAtColumn=(columns.results||[]).some(column=>column.name==='ends_at');
+  }catch{eventEndsAtColumn=false}
+  return eventEndsAtColumn;
+}
+function eventEndSql(alias,hasEndsAt){return hasEndsAt?'COALESCE('+alias+'.ends_at,datetime('+alias+".starts_at,'+4 hours'))":'datetime('+alias+".starts_at,'+4 hours')"}
+async function assignmentOverlap(env,userId,eventId){
+  const hasEndsAt=await eventsHaveEndsAt(env),targetEnd=eventEndSql('target',hasEndsAt),existingEnd=eventEndSql('e',hasEndsAt);
+  return env.DB.prepare("SELECT e.id,e.title,e.starts_at FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN events target ON target.id=? WHERE a.user_id=? AND a.status='confirmed' AND e.id<>target.id AND e.status IN ('open','closed') AND datetime(e.starts_at)<datetime("+targetEnd+") AND datetime("+existingEnd+")>datetime(target.starts_at) ORDER BY e.starts_at LIMIT 1").bind(eventId,userId).first();
+}
+
 async function join(request,env,user,eventId) {
   if(user.role==='supervisor')return respond({error:'Supervisor accounts manage staffing and cannot request staff roles. Assign yourself as the event supervisor from the roster.'},403);
   const body=await request.json(), role=await env.DB.prepare("SELECT r.*,e.title event_title,e.venue,e.city,e.starts_at,e.call_time FROM event_roles r JOIN events e ON e.id=r.event_id WHERE r.id=? AND r.event_id=? AND e.status='open' AND datetime(e.starts_at)>datetime('now')").bind(body.roleId,eventId).first();
@@ -615,6 +631,35 @@ async function crewContacts(env,user,eventId){
   await audit(env,user,'emergency_contacts.viewed','event',eventId,'');
   return respond({event:{id:event.id,title:event.title,startsAt:event.starts_at},crew:contacts.results||[],emergencyContactsAvailable});
 }
+async function assignCrew(request,env,actor,eventId){
+  const body=await request.json().catch(()=>({})),userId=Number(body.userId),roleId=Number(body.roleId);
+  if(!Number.isInteger(userId)||userId<1||!Number.isInteger(roleId)||roleId<1)return respond({error:'Choose a valid staff member and role.'},400);
+  await ensureOperationsSchema(env);
+  const role=await env.DB.prepare("SELECT r.id,r.title role_title,r.tier,r.capacity,e.id event_id,e.title event_title,e.venue,e.city,e.starts_at,e.call_time,e.status event_status FROM event_roles r JOIN events e ON e.id=r.event_id WHERE r.id=? AND r.event_id=?").bind(roleId,eventId).first();
+  if(!role||!['open','closed'].includes(role.event_status))return respond({error:'Crew can only be assigned to an open or closed event.'},409);
+  if(!Number.isNaN(new Date(role.starts_at).getTime())&&new Date(role.starts_at).getTime()<=Date.now())return respond({error:'Crew cannot be assigned after the event has started.'},409);
+  const member=await env.DB.prepare("SELECT id,name,surname,email,tier,status FROM users WHERE id=? AND role='staff'").bind(userId).first();
+  if(!member||member.status!=='active')return respond({error:'Only active staff can be assigned to this event.'},400);
+  if(Number(member.tier)<Number(role.tier))return respond({error:'This staff member does not meet the Tier '+role.tier+' requirement.'},400);
+  const overlap=await assignmentOverlap(env,userId,eventId);
+  if(overlap)return respond({error:'This staff member already has a confirmed shift that overlaps with '+overlap.title+'.'},409);
+  const existing=await env.DB.prepare('SELECT id,status FROM shift_assignments WHERE event_id=? AND user_id=?').bind(eventId,userId).first();
+  if(existing?.status==='confirmed')return respond({error:'This staff member is already confirmed for this event.'},409);
+  let assigned;
+  if(existing){
+    assigned=await env.DB.prepare("UPDATE shift_assignments SET role_id=?,status='confirmed',cancel_reason=NULL WHERE id=? AND status<>'confirmed' AND (SELECT COUNT(*) FROM shift_assignments WHERE role_id=? AND status='confirmed')<? RETURNING id").bind(roleId,existing.id,roleId,role.capacity).first();
+  }else{
+    assigned=await env.DB.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) SELECT ?,?,?,'confirmed' WHERE (SELECT COUNT(*) FROM shift_assignments WHERE role_id=? AND status='confirmed')<? RETURNING id").bind(eventId,roleId,userId,roleId,role.capacity).first();
+  }
+  if(!assigned)return respond({error:'This role is already full or has just been allocated.'},409);
+  await env.DB.prepare('DELETE FROM assignment_waitlist WHERE assignment_id=?').bind(assigned.id).run();
+  const bodyText=eventEmailBody('A supervisor has confirmed you for this event as '+role.role_title+'. Please review the details below and keep this time available.',role,role.role_title);
+  await email(env,userId,'Shift confirmed: '+role.event_title,bodyText,member.email,member.name);
+  await push(env,userId,'Shift confirmed: '+role.event_title,'You are confirmed as '+role.role_title+'.','/');
+  await audit(env,actor,'assignment.assigned','assignment',assigned.id,'Direct assignment');
+  return respond({ok:true});
+}
+
 async function approveAssignment(env,actor,id){const assignment=await env.DB.prepare("SELECT a.id,a.role_id,a.user_id,a.status,u.email,u.name,r.title role_title,r.tier,r.capacity,e.title event_title,e.venue,e.city,e.starts_at,e.call_time FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id JOIN events e ON e.id=a.event_id WHERE a.id=?").bind(id).first();if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);const member=await env.DB.prepare('SELECT tier,status FROM users WHERE id=?').bind(assignment.user_id).first();if(member.status!=='active'||member.tier<assignment.tier)return respond({error:'This staff member no longer qualifies for this role.'},400);const confirmed=await env.DB.prepare("UPDATE shift_assignments SET status='confirmed' WHERE id=? AND status='requested' AND (SELECT COUNT(*) FROM shift_assignments WHERE role_id=? AND status='confirmed')<? RETURNING id").bind(id,assignment.role_id,assignment.capacity).first();if(!confirmed)return respond({error:'This role is already full or has just been allocated.'},409);await email(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,eventEmailBody('You are confirmed for this event as '+assignment.role_title+'. Please keep this time available and review the details below. Any future changes will be sent through TroopCloud.',assignment,assignment.role_title),assignment.email);await push(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You are confirmed as '+assignment.role_title+'.','/');await audit(env,actor,'assignment.approved','assignment',id,assignment.event_title);return respond({ok:true});}
 async function declineAssignment(env,actor,id){const assignment=await env.DB.prepare("SELECT a.id,a.status,a.user_id,u.email,e.title event_title,e.venue,e.city,e.starts_at,e.call_time,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.id=?").bind(id).first();if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);await env.DB.prepare("UPDATE shift_assignments SET status='declined' WHERE id=?").bind(id).run();await email(env,assignment.user_id,'Shift request update: '+assignment.event_title,eventEmailBody('Your request was not selected for this event because the available places have been allocated. Please keep checking Upcoming Events for other suitable opportunities.',assignment,assignment.role_title),assignment.email);await push(env,assignment.user_id,'Shift request update: '+assignment.event_title,'Your shift request was not selected for this event.','/');await audit(env,actor,'assignment.declined','assignment',id,assignment.event_title);return respond({ok:true});}
 async function removeAssignment(request,env,actor,id){

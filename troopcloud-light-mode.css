@@ -68,3 +68,19 @@
 :root[data-theme="light"] :is(.tabs button,.manage-tabs button,.event-tabs button){flex:1 1 0!important;min-height:40px!important;padding:8px 10px!important;border:1px solid #d2e1ef!important;border-radius:10px!important}
 :root[data-theme="light"] :is(.tabs button.active,.manage-tabs button.active,.event-tabs button.active){border-color:#176de8!important}
 :root[data-theme="light"] :is(.event-action.joined,.badge){background:#edf5ff!important;color:#176de8!important;border-color:#bfd6ef!important}
+
+
+/* Privacy Notice follows the same calm white document surface as Updates. */
+:root[data-theme="light"] .privacy-standard{color:#102d4a!important}
+:root[data-theme="light"] .privacy-standard-head{border-color:#c7d9eb!important}
+:root[data-theme="light"] .privacy-standard-head h1{color:#102d4a!important}
+:root[data-theme="light"] .privacy-standard-head p{color:#55718b!important}
+:root[data-theme="light"] .privacy-document{
+  background:#fff!important;border-color:#c7d9eb!important;box-shadow:0 10px 24px rgba(33,74,115,.08)!important;
+}
+:root[data-theme="light"] .privacy-document .privacy-intro{border-color:#d7e4f0!important;color:#284967!important}
+:root[data-theme="light"] .privacy-document section{border-color:#d7e4f0!important}
+:root[data-theme="light"] .privacy-document h2,:root[data-theme="light"] .privacy-document strong{color:#102d4a!important}
+:root[data-theme="light"] .privacy-document p{color:#48657e!important}
+:root[data-theme="light"] .privacy-document a{color:#176de8!important}
+:root[data-theme="light"] .privacy-auth{background:transparent!important}

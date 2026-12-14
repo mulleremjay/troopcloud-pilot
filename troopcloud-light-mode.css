@@ -84,3 +84,8 @@
 :root[data-theme="light"] .privacy-document p{color:#48657e!important}
 :root[data-theme="light"] .privacy-document a{color:#176de8!important}
 :root[data-theme="light"] .privacy-auth{background:transparent!important}
+
+:root[data-theme="light"] :is(.about-build,.about-howto){background:#fff!important;border-color:#c7d9eb!important;box-shadow:0 10px 24px rgba(33,74,115,.08)!important}
+:root[data-theme="light"] :is(.about-build h3,.about-howto h3,.about-steps b){color:#102d4a!important}
+:root[data-theme="light"] :is(.about-build p,.about-steps p){color:#55718b!important}
+:root[data-theme="light"] .about-steps li{background:#f5f9ff!important;border-color:#d2e1ef!important}

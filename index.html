@@ -11,6 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest?v=2" />
   <link rel="icon" href="/icons/troopcloud-icon-v2.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/icons/troopcloud-icon-512-v2.png" />
+  <script>(()=>{try{const p=localStorage.getItem("troopcloud_theme")||"dark",resolved=p==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):p;document.documentElement.dataset.theme=resolved}catch{}})()</script>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="pilot.css" />
   <link rel="stylesheet" href="troopcloud-forms.css" />
@@ -28,6 +29,7 @@
   <link rel="stylesheet" href="troopcloud-supervisor-polish.css" />
   <link rel="stylesheet" href="troopcloud-recording-polish.css" />
   <link rel="stylesheet" href="troopcloud-manage-workspace.css" />
+  <link rel="stylesheet" href="troopcloud-theme.css" />
 </head>
 <body>
   <div id="splash" class="splash" role="status" aria-label="Loading TroopCloud">

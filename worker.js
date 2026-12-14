@@ -313,6 +313,19 @@ async function pushSupervisors(env,title,body,url='/'){
   const supervisors=await env.DB.prepare("SELECT id FROM users WHERE role='supervisor' AND status='active'").all();
   return defer(pushMany(env,supervisors.results.map(u=>u.id),title,body,url));
 }
+async function notifyEventLeadership(env,eventId,subject,body,pushBody,url='/'){
+  const [event,owner]=await Promise.all([
+    env.DB.prepare("SELECT u.id,u.email,u.name FROM events e JOIN users u ON u.id=e.supervisor_id WHERE e.id=? AND u.status='active'").bind(eventId).first(),
+    env.DB.prepare("SELECT id,email,name FROM users WHERE role='supervisor' AND status='active' ORDER BY id LIMIT 1").first()
+  ]);
+  const recipients=new Map();
+  for(const person of [event,owner])if(person?.id)recipients.set(Number(person.id),person);
+  for(const person of recipients.values()){
+    await email(env,person.id,subject,body,person.email,person.name);
+    await push(env,person.id,subject,pushBody,url);
+  }
+}
+
 async function pushConfirmedCrew(env,eventId,title,body,url='/',excludeUserId=null){
   const crew=await env.DB.prepare("SELECT DISTINCT a.user_id FROM shift_assignments a JOIN users u ON u.id=a.user_id WHERE a.event_id=? AND a.status='confirmed' AND u.status='active'").bind(eventId).all();
   return defer(pushMany(env,crew.results.filter(u=>u.user_id!==excludeUserId).map(u=>u.user_id),title,body,url));
@@ -584,8 +597,7 @@ async function join(request,env,user,eventId) {
   }
   const warning=unavailable?'You marked yourself unavailable for this weekday. Your request was sent, but please confirm you can attend.':null;
   await email(env,user.id,'Shift request received: '+role.event_title,eventEmailBody('Your request has been received and is waiting for supervisor approval. You will receive another update when a decision has been made.',role,role.title),user.email);
-  await email(env,null,'New shift request: '+role.event_title,eventEmailBody(user.name+' '+user.surname+' has requested the '+role.title+' role (Tier '+user.tier+'). Please review the request and roster availability in TroopCloud.',role,role.title),env.SUPERVISOR_EMAIL);
-  await pushSupervisors(env,'New shift request: '+role.event_title,user.name+' '+user.surname+' requested '+role.title+'.','/');
+  await notifyEventLeadership(env,eventId,'New shift request: '+role.event_title,eventEmailBody(user.name+' '+user.surname+' has requested the '+role.title+' role (Tier '+user.tier+'). Please review the request and roster availability in TroopCloud.',role,role.title),user.name+' '+user.surname+' requested '+role.title+'.');
   await audit(env,user,'assignment.requested','event',eventId,'Shift request submitted');
   return respond({ok:true,warning});
 }
@@ -609,8 +621,7 @@ async function cancel(request,env,user,eventId) {
   if(!Number(cancelled.meta?.changes))return respond({error:'This shift has already changed. Refresh and try again.'},409);
   await env.DB.prepare('DELETE FROM assignment_waitlist WHERE assignment_id=?').bind(assignment.id).run();
   if(assignment.status==='confirmed')await notifyStandbyForVacancy(env,assignment.event_id,assignment.role_id,assignment);
-  await email(env,null,'Shift cancelled: '+assignment.title,eventEmailBody(user.name+' '+user.surname+' has cancelled the '+assignment.role_title+' shift. Reason: '+(reason||'No reason was provided.')+' Please review the roster and arrange cover if required.',assignment,assignment.role_title),env.SUPERVISOR_EMAIL);
-  await pushSupervisors(env,'Shift cancelled: '+assignment.title,user.name+' cancelled '+assignment.role_title+'.','/');
+  await notifyEventLeadership(env,assignment.event_id,'Shift cancelled: '+assignment.title,eventEmailBody(user.name+' '+user.surname+' has cancelled the '+assignment.role_title+' shift. Reason: '+(reason||'No reason was provided.')+' Please review the roster and arrange cover if required.',assignment,assignment.role_title),user.name+' cancelled '+assignment.role_title+'.');
   await audit(env,user,'assignment.cancelled','assignment',assignment.id,'Cancelled by staff');
   return respond({ok:true});
 }

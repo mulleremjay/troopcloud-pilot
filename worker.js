@@ -563,9 +563,17 @@ async function assignmentOverlap(env,userId,eventId){
 
 async function join(request,env,user,eventId) {
   if(user.role==='supervisor')return respond({error:'Supervisor accounts manage staffing and cannot request staff roles. Assign yourself as the event supervisor from the roster.'},403);
-  const body=await request.json(), role=await env.DB.prepare("SELECT r.*,e.title event_title,e.venue,e.city,e.starts_at,e.call_time FROM event_roles r JOIN events e ON e.id=r.event_id WHERE r.id=? AND r.event_id=? AND e.status='open' AND datetime(e.starts_at)>datetime('now')").bind(body.roleId,eventId).first();
-  if(!role)return respond({error:'This role is unavailable because recruitment has closed or the event has already started.'},400); if(user.tier<role.tier)return respond({error:'This role requires Tier '+role.tier+'.'},403);
-  const count=await env.DB.prepare("SELECT COUNT(*) AS total FROM shift_assignments WHERE role_id=? AND status='confirmed'").bind(role.id).first(); if(count.total>=role.capacity)return respond({error:'That role has filled.'},409);
+  const body=await request.json().catch(()=>({})),roleId=Number(body.roleId);
+  if(!Number.isInteger(roleId)||roleId<1)return respond({error:'Choose a valid event role.'},400);
+  await ensureOperationsSchema(env);
+  const role=await env.DB.prepare("SELECT r.*,e.title event_title,e.venue,e.city,e.starts_at,e.call_time FROM event_roles r JOIN events e ON e.id=r.event_id WHERE r.id=? AND r.event_id=? AND e.status='open' AND datetime(e.starts_at)>datetime('now')").bind(roleId,eventId).first();
+  if(!role)return respond({error:'This role is unavailable because recruitment has closed or the event has already started.'},400);
+  if(user.tier<role.tier)return respond({error:'This role requires Tier '+role.tier+'.'},403);
+  const overlap=await assignmentOverlap(env,user.id,eventId);
+  if(overlap)return respond({error:'You already have a confirmed shift that overlaps with '+overlap.title+'.'},409);
+  const count=await env.DB.prepare("SELECT COUNT(*) AS total FROM shift_assignments WHERE role_id=? AND status='confirmed'").bind(role.id).first();
+  if(count.total>=role.capacity)return respond({error:'That role has filled.'},409);
+  const unavailable=await env.DB.prepare("SELECT 1 FROM staff_availability WHERE user_id=? AND day_of_week=? AND available=0").bind(user.id,eventWeekday(role.starts_at)).first();
   const existing=await env.DB.prepare('SELECT id,status,cancel_reason FROM shift_assignments WHERE event_id=? AND user_id=?').bind(eventId,user.id).first();
   if(existing){
     if(existing.status!=='cancelled')return respond({error:'You already have an application for this event.'},409);
@@ -574,7 +582,12 @@ async function join(request,env,user,eventId) {
   }else{
     try{await env.DB.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,?,?,'requested')").bind(eventId,role.id,user.id).run()}catch{return respond({error:'You already have an application for this event.'},409)}
   }
-  await email(env,user.id,'Shift request received: '+role.event_title,eventEmailBody('Your request has been received and is waiting for supervisor approval. You will receive another update when a decision has been made.',role,role.title),user.email); await email(env,null,'New shift request: '+role.event_title,eventEmailBody(user.name+' '+user.surname+' has requested the '+role.title+' role (Tier '+user.tier+'). Please review the request and roster availability in TroopCloud.',role,role.title),env.SUPERVISOR_EMAIL); await pushSupervisors(env,'New shift request: '+role.event_title,user.name+' '+user.surname+' requested '+role.title+'.','/'); return respond({ok:true});
+  const warning=unavailable?'You marked yourself unavailable for this weekday. Your request was sent, but please confirm you can attend.':null;
+  await email(env,user.id,'Shift request received: '+role.event_title,eventEmailBody('Your request has been received and is waiting for supervisor approval. You will receive another update when a decision has been made.',role,role.title),user.email);
+  await email(env,null,'New shift request: '+role.event_title,eventEmailBody(user.name+' '+user.surname+' has requested the '+role.title+' role (Tier '+user.tier+'). Please review the request and roster availability in TroopCloud.',role,role.title),env.SUPERVISOR_EMAIL);
+  await pushSupervisors(env,'New shift request: '+role.event_title,user.name+' '+user.surname+' requested '+role.title+'.','/');
+  await audit(env,user,'assignment.requested','event',eventId,'Shift request submitted');
+  return respond({ok:true,warning});
 }
 async function notifyStandbyForVacancy(env,eventId,roleId,event){
   await ensureOperationsSchema(env);
@@ -696,10 +709,12 @@ async function assignCrew(request,env,actor,eventId){
 }
 
 async function approveAssignment(env,actor,id){
-  const assignment=await env.DB.prepare("SELECT a.id,a.role_id,a.user_id,a.status,u.email,u.name,r.title role_title,r.tier,r.capacity,e.title event_title,e.venue,e.city,e.starts_at,e.call_time FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id JOIN events e ON e.id=a.event_id WHERE a.id=?").bind(id).first();
+  const assignment=await env.DB.prepare("SELECT a.id,a.event_id,a.role_id,a.user_id,a.status,u.email,u.name,r.title role_title,r.tier,r.capacity,e.title event_title,e.venue,e.city,e.starts_at,e.call_time FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id JOIN events e ON e.id=a.event_id WHERE a.id=?").bind(id).first();
   if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);
   const member=await env.DB.prepare('SELECT tier,status FROM users WHERE id=?').bind(assignment.user_id).first();
   if(!member||member.status!=='active'||member.tier<assignment.tier)return respond({error:'This staff member no longer qualifies for this role.'},400);
+  const overlap=await assignmentOverlap(env,assignment.user_id,assignment.event_id);
+  if(overlap)return respond({error:'This staff member already has a confirmed shift that overlaps with '+overlap.title+'.'},409);
   const confirmed=await env.DB.prepare("UPDATE shift_assignments SET status='confirmed' WHERE id=? AND status='requested' AND (SELECT COUNT(*) FROM shift_assignments WHERE role_id=? AND status='confirmed')<? RETURNING id").bind(id,assignment.role_id,assignment.capacity).first();
   if(!confirmed)return respond({error:'This role is already full or has just been allocated.'},409);
   await env.DB.prepare('DELETE FROM assignment_waitlist WHERE assignment_id=?').bind(id).run();

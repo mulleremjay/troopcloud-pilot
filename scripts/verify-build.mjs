@@ -37,4 +37,15 @@ let worker=read(join(root,'worker.js'))
   .replace('export class EventChatRoom','class EventChatRoom');
 try{new Function(worker)}catch(error){fail('worker.js has invalid JavaScript: '+error.message)}
 
-console.log('Verified TroopCloud public assets, service-worker shell and Worker syntax.');
+const app=read(join(publicDir,'app.js'));
+const registration=read(join(publicDir,'troopcloud-events.js'));
+const eventDayTools=read(join(publicDir,'troopcloud-event-day.js'));
+for(const marker of ['id="privacyAccepted"','id="sendRegistrationOtp"','id="showRegisterPassword"'])if(!registration.includes(marker))fail('troopcloud-events.js is missing active registration control '+marker);
+for(const marker of ['id="showResetPassword"','id="showSetupPassword"'])if(!app.includes(marker))fail('app.js is missing password visibility control '+marker);
+for(const marker of ['navigator.geolocation.getCurrentPosition','data-tc-geofence'])if(!eventDayTools.includes(marker))fail('troopcloud-event-day.js is missing venue check-in control '+marker);
+for(const marker of ['event_action_locks','checkin_radius_m','eventDayKey(event.starts_at)!==eventDayKey(new Date().toISOString())'])if(!worker.includes(marker))fail('worker.js is missing release-safety control '+marker);
+const registrationVersion=app.match(/\/sw\.js\?v=(\d+)/),cacheVersion=serviceWorker.match(/const CACHE=['"]troopcloud-shell-v(\d+)['"]/);
+if(!registrationVersion||!cacheVersion||registrationVersion[1]!==cacheVersion[1])fail('app.js and sw.js service-worker cache versions do not match');
+console.log('Verified TroopCloud public assets, active registration flow, venue check-in safeguards, service-worker shell and Worker syntax.');
+
+// Build configuration retry marker.

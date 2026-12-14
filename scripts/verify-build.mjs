@@ -60,7 +60,7 @@ if(!registration.includes('data-theme-preference'))fail('staff appearance contro
 if(!manageWorkspace.includes('supervisor-profile-dashboard')||!manageWorkspace.includes('profile-appearance'))fail('supervisor and owner appearance controls are missing');
 if(!existsSync(join(publicDir,'troopcloud-release.css')))fail('release visual baseline was not prepared');
 const lightMode=read(join(publicDir,'troopcloud-light-mode.css'));
-for(const selector of ['.manage-block','.event-filter select','.event-chat','.tabs button.active'])if(!lightMode.includes(selector))fail('light mode coverage is missing '+selector);
+for(const selector of ['.manage-block','.event-filter select','.event-chat','.tabs button.active','.privacy-document'])if(!lightMode.includes(selector))fail('light mode coverage is missing '+selector);
 if(/(?:#0b223d|#102b49|#0a1a30|#091b31|#0a1930|#142b4d)/i.test(lightMode))fail('light mode must not introduce a known dark surface shade');
 console.log('Verified TroopCloud public assets, active registration flow, venue check-in safeguards, service-worker shell and Worker syntax.');
 

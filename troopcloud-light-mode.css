@@ -106,3 +106,10 @@
 :root[data-theme="light"] :is(.my-shift-card p,.my-shift-footer){color:#55718b!important}
 :root[data-theme="light"] .my-shift-footer{border-color:#d7e4f0!important}
 :root[data-theme="light"] .my-shift-status{background:#edf5ff!important;border-color:#bfd6ef!important;color:#1b5d9f!important}
+
+/* The active My Shifts renderer inherits the Manage blue-and-white system. */
+:root[data-theme="light"] .tc-shift-eyebrow{color:#176de8!important}
+:root[data-theme="light"] :is(.tc-shift-status,.tc-shift-status.confirmed,.tc-shift-status.pending,.tc-shift-status.complete,.tc-shift-status.cancelled,.tc-shift-empty>span){
+  background:#edf5ff!important;border-color:#bfd6ef!important;color:#1b5d9f!important;
+}
+:root[data-theme="light"] .tc-shift-actions{justify-content:flex-end!important}

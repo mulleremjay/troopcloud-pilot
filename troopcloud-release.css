@@ -48,7 +48,7 @@ button,.action,.outline,.back,.badge,.install-mini{
   background:radial-gradient(circle at 6% -8%,#dceefe 0,transparent 33%),radial-gradient(circle at 96% 0,#ddf5ee 0,transparent 29%),#f2f6fb;
   color:var(--text);
 }
-:root[data-theme="light"] :where(.auth-card,.panel,.event,.form-section,.section>:not(.event),.profile-strip,.event-detail,.event-detail-block,.event-notes,.event-roles,.about-grid article,.role-builder,.manage-staff-card,.manage-profile-metrics>div,.manage-profile-section,.tc-today-card,.tc-schedule-row,.tc-dialog,.tc-dialog>div,.modal,.sheet,.profile-photo-tools,.profile-photo-menu,.profile-photo-viewer,.chat-image-viewer){
+:root[data-theme="light"] :where(.auth-card,.panel,.event,.form-section,.profile-strip,.event-detail,.event-detail-block,.event-notes,.event-roles,.about-grid article,.role-builder,.manage-staff-card,.manage-profile-metrics>div,.manage-profile-section,.tc-today-card,.tc-schedule-row,.tc-dialog,.tc-dialog>div,.modal,.sheet,.profile-photo-tools,.profile-photo-menu,.profile-photo-viewer,.chat-image-viewer){
   background:#fff!important;color:var(--text)!important;border-color:#cad9e8!important;box-shadow:0 10px 26px rgba(30,67,105,.09)!important;
 }
 :root[data-theme="light"] :where(h1,h2,h3,h4,strong,b,.form-head h1,.section h2,.auth-card h1){color:var(--text)!important}

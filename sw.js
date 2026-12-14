@@ -6,7 +6,7 @@ const APP_SHELL=[
   '/styles.css?r='+RELEASE,'/pilot.css?r='+RELEASE,'/troopcloud-forms.css?r='+RELEASE,'/troopcloud-ops.css?r='+RELEASE,'/troopcloud-night.css?r='+RELEASE,
   '/troopcloud-premium.css?r='+RELEASE,'/troopcloud-mobile.css?r='+RELEASE,'/troopcloud-loader.css?r='+RELEASE,'/troopcloud-auth-polish.css?r='+RELEASE,
   '/troopcloud-final.css?r='+RELEASE,'/troopcloud-live.css?r='+RELEASE,'/troopcloud-chat.css?r='+RELEASE,'/troopcloud-nav.css?r='+RELEASE,
-  '/troopcloud-event-day.css?r='+RELEASE,'/troopcloud-supervisor-polish.css?r='+RELEASE,'/troopcloud-recording-polish.css?r='+RELEASE,'/troopcloud-manage-workspace.css?r='+RELEASE,'/troopcloud-theme.css?r='+RELEASE,'/troopcloud-release.css?r='+RELEASE,
+  '/troopcloud-event-day.css?r='+RELEASE,'/troopcloud-supervisor-polish.css?r='+RELEASE,'/troopcloud-recording-polish.css?r='+RELEASE,'/troopcloud-manage-workspace.css?r='+RELEASE,'/troopcloud-theme.css?r='+RELEASE,'/troopcloud-release.css?r='+RELEASE,'/troopcloud-light-mode.css?r='+RELEASE,
   '/troopcloud-logo.webp','/troopcloud-logo-transparent.png',
   '/icons/troopcloud-icon-v2.svg','/icons/troopcloud-icon-192-v2.png','/icons/troopcloud-icon-512-v2.png',
   '/icons/troopcloud-cloud-vector.svg','/icons/troopcloud-cloud-left-mask.svg',

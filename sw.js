@@ -1,11 +1,11 @@
-const CACHE='troopcloud-shell-v74';
+const CACHE='troopcloud-shell-v75';
 const APP_SHELL=[
   '/','/index.html','/offline.html','/manifest.webmanifest?v=2',
-  '/app.js','/troopcloud-events.js','/troopcloud-event-day.js','/troopcloud-supervisor-polish.js','/troopcloud-recording-polish.js','/troopcloud-manage-workspace.js',
-  '/styles.css','/pilot.css','/troopcloud-forms.css','/troopcloud-ops.css','/troopcloud-night.css',
-  '/troopcloud-premium.css','/troopcloud-mobile.css','/troopcloud-loader.css','/troopcloud-auth-polish.css',
-  '/troopcloud-final.css','/troopcloud-live.css','/troopcloud-chat.css','/troopcloud-nav.css',
-  '/troopcloud-event-day.css','/troopcloud-supervisor-polish.css','/troopcloud-recording-polish.css','/troopcloud-manage-workspace.css',
+  '/app.js?v=75','/troopcloud-events.js?v=75','/troopcloud-event-day.js?v=75','/troopcloud-supervisor-polish.js?v=75','/troopcloud-recording-polish.js?v=75','/troopcloud-manage-workspace.js?v=75',
+  '/styles.css?v=75','/pilot.css?v=75','/troopcloud-forms.css?v=75','/troopcloud-ops.css?v=75','/troopcloud-night.css?v=75',
+  '/troopcloud-premium.css?v=75','/troopcloud-mobile.css?v=75','/troopcloud-loader.css?v=75','/troopcloud-auth-polish.css?v=75',
+  '/troopcloud-final.css?v=75','/troopcloud-live.css?v=75','/troopcloud-chat.css?v=75','/troopcloud-nav.css?v=75',
+  '/troopcloud-event-day.css?v=75','/troopcloud-supervisor-polish.css?v=75','/troopcloud-recording-polish.css?v=75','/troopcloud-manage-workspace.css?v=75',
   '/troopcloud-logo.webp','/troopcloud-logo-transparent.png',
   '/icons/troopcloud-icon-v2.svg','/icons/troopcloud-icon-192-v2.png','/icons/troopcloud-icon-512-v2.png',
   '/icons/troopcloud-cloud-vector.svg','/icons/troopcloud-cloud-left-mask.svg',
@@ -45,7 +45,7 @@ async function staleWhileRevalidate(event){
 async function freshCode(event){
   const cache=await caches.open(CACHE);
   try{
-    const response=await withTimeout(fetch(event.request),2500);
+    const response=await withTimeout(fetch(new Request(event.request,{cache:'no-store'})),2500);
     if(response.ok&&response.type==='basic')cache.put(event.request,response.clone()).catch(()=>{});
     return response;
   }catch{return (await cache.match(event.request))||Response.error()}

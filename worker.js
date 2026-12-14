@@ -102,7 +102,7 @@ async function api(request, env, url, ctx) {
   if (method === 'POST' && /\/api\/events\/\d+\/supervisor-feedback$/.test(path)) return supervisorFeedback(request,env,user,eventId);
   if (user.role === 'supervisor') {
     const eventManagementRoute=/^\/api\/supervisor\/events\/\d+(?:\/(?:roster|crew-contacts|supervisor|update|roles|assign|checkin-location|image|remind|status|complete|ratings|attendance))?$/.test(path);
-    const assignmentManagementRoute=/^\/api\/supervisor\/assignments\/\d+\/(?:approve|decline|standby|remove)$/.test(path);
+    const assignmentManagementRoute=/^\/api\/supervisor\/assignments\/\d+\/(?:approve|decline|standby|promote|remove)$/.test(path);
     if(eventManagementRoute&&!await canManageEvent(env,user,eventId))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this event.'},403);
     if(assignmentManagementRoute&&!await canManageAssignment(env,user,lastNumber(path)))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this assignment.'},403);
     if (method === 'GET' && path === '/api/supervisor/accounts') return supervisorAccounts(env,user);
@@ -132,6 +132,7 @@ async function api(request, env, url, ctx) {
     if (method === 'POST' && /\/api\/supervisor\/assignments\/\d+\/approve$/.test(path)) return approveAssignment(env,user, numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/assignments\/\d+\/decline$/.test(path)) return declineAssignment(env,user, numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/assignments\/\d+\/standby$/.test(path)) return standbyAssignment(env,user,numberIn(path));
+    if (method === 'POST' && /\/api\/supervisor\/assignments\/\d+\/promote$/.test(path)) return promoteStandbyAssignment(env,user,numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/assignments\/\d+\/remove$/.test(path)) return removeAssignment(request,env,user,numberIn(path));
     if (method === 'POST' && path === '/api/supervisor/events') return createEvent(request, env, user);
     if (method === 'GET' && /\/api\/supervisor\/events\/\d+\/roster$/.test(path)) return roster(env, eventId);
@@ -508,11 +509,11 @@ async function events(env,user) {
 }
 async function shifts(env,user) {
   await ensureOperationsSchema(env);
-  const result=await env.DB.prepare(`SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status,a.status assignment_status,a.cancel_reason,r.title role_title,r.tier,t.status attendance_status,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed,e.supervisor_id,
+  const result=await env.DB.prepare(`SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status,CASE WHEN a.status='requested' AND w.assignment_id IS NOT NULL THEN 'standby' ELSE a.status END assignment_status,a.cancel_reason,r.title role_title,r.tier,t.status attendance_status,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed,e.supervisor_id,
       (SELECT COUNT(*) FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id) crew_peer_total,
       CASE WHEN EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id) AND NOT EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id AND NOT EXISTS(SELECT 1 FROM peer_feedback p WHERE p.event_id=e.id AND p.from_user_id=a.user_id AND p.to_user_id=c.user_id)) THEN 1 ELSE 0 END crew_rating_complete,
       CASE WHEN EXISTS(SELECT 1 FROM supervisor_feedback sf WHERE sf.event_id=e.id AND sf.from_user_id=a.user_id) THEN 1 ELSE 0 END supervisor_rating_complete
-    FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id WHERE a.user_id=?
+    FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.user_id=?
     UNION ALL
     SELECT e.id,e.title,e.venue,e.starts_at,e.status,'confirmed',NULL,'Event supervisor',NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),(SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed'),e.supervisor_id,0,0,0
     FROM events e WHERE e.supervisor_id=? AND NOT EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? AND a.status IN ('requested','confirmed'))
@@ -575,13 +576,30 @@ async function join(request,env,user,eventId) {
   }
   await email(env,user.id,'Shift request received: '+role.event_title,eventEmailBody('Your request has been received and is waiting for supervisor approval. You will receive another update when a decision has been made.',role,role.title),user.email); await email(env,null,'New shift request: '+role.event_title,eventEmailBody(user.name+' '+user.surname+' has requested the '+role.title+' role (Tier '+user.tier+'). Please review the request and roster availability in TroopCloud.',role,role.title),env.SUPERVISOR_EMAIL); await pushSupervisors(env,'New shift request: '+role.event_title,user.name+' '+user.surname+' requested '+role.title+'.','/'); return respond({ok:true});
 }
+async function notifyStandbyForVacancy(env,eventId,roleId,event){
+  await ensureOperationsSchema(env);
+  const waitlist=await env.DB.prepare("SELECT a.user_id,u.email,u.name,r.title role_title FROM assignment_waitlist w JOIN shift_assignments a ON a.id=w.assignment_id JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id WHERE w.event_id=? AND w.role_id=? AND a.status='requested' AND u.status='active' ORDER BY w.created_at").bind(eventId,roleId).all();
+  for(const person of waitlist.results||[]){
+    const body=eventEmailBody('An opening is now available for the '+person.role_title+' role. You are on standby, so a supervisor may promote you shortly. Please keep this time free and check TroopCloud for updates.',event,person.role_title);
+    await email(env,person.user_id,'Standby opening: '+event.title,body,person.email,person.name);
+    await push(env,person.user_id,'Standby opening: '+event.title,'A '+person.role_title+' place may be available. Watch for a promotion.','/');
+  }
+}
+
 async function cancel(request,env,user,eventId) {
-  const body=await request.json().catch(()=>({})), assignment=await env.DB.prepare("SELECT a.id,e.title,e.venue,e.city,e.call_time,e.status event_status,e.starts_at,r.title role_title FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.event_id=? AND a.user_id=? AND a.status IN ('requested','confirmed')").bind(eventId,user.id).first();
+  const body=await request.json().catch(()=>({})),reason=safeText(body.reason||'',500),assignment=await env.DB.prepare("SELECT a.id,a.status,a.role_id,e.id event_id,e.title,e.venue,e.city,e.call_time,e.status event_status,e.starts_at,r.title role_title FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.event_id=? AND a.user_id=? AND a.status IN ('requested','confirmed')").bind(eventId,user.id).first();
+  if(reason===null)return respond({error:'Enter a cancellation reason without < or > characters.'},400);
   if(!assignment)return respond({error:'No active shift found.'},404);
-  // A shift cannot be cancelled once the event has started or finished; that would hide no-shows from attendance reports.
   const started=!Number.isNaN(new Date(assignment.starts_at).getTime())&&new Date(assignment.starts_at).getTime()<=Date.now();
   if(['completed','cancelled'].includes(assignment.event_status)||started)return respond({error:'This event has already started. Please contact your supervisor to change your shift.'},409);
-  const reason=String(body.reason||'').slice(0,500); await env.DB.prepare("UPDATE shift_assignments SET status='cancelled',cancel_reason=? WHERE id=?").bind(reason,assignment.id).run(); await email(env,null,'Shift cancelled: '+assignment.title,eventEmailBody(user.name+' '+user.surname+' has cancelled the '+assignment.role_title+' shift. Reason: '+(reason||'No reason was provided.')+' Please review the roster and arrange cover if required.',assignment,assignment.role_title),env.SUPERVISOR_EMAIL); await pushSupervisors(env,'Shift cancelled: '+assignment.title,user.name+' cancelled '+assignment.role_title+'.','/'); return respond({ok:true});
+  const cancelled=await env.DB.prepare("UPDATE shift_assignments SET status='cancelled',cancel_reason=? WHERE id=? AND status IN ('requested','confirmed')").bind(reason,assignment.id).run();
+  if(!Number(cancelled.meta?.changes))return respond({error:'This shift has already changed. Refresh and try again.'},409);
+  await env.DB.prepare('DELETE FROM assignment_waitlist WHERE assignment_id=?').bind(assignment.id).run();
+  if(assignment.status==='confirmed')await notifyStandbyForVacancy(env,assignment.event_id,assignment.role_id,assignment);
+  await email(env,null,'Shift cancelled: '+assignment.title,eventEmailBody(user.name+' '+user.surname+' has cancelled the '+assignment.role_title+' shift. Reason: '+(reason||'No reason was provided.')+' Please review the roster and arrange cover if required.',assignment,assignment.role_title),env.SUPERVISOR_EMAIL);
+  await pushSupervisors(env,'Shift cancelled: '+assignment.title,user.name+' cancelled '+assignment.role_title+'.','/');
+  await audit(env,user,'assignment.cancelled','assignment',assignment.id,'Cancelled by staff');
+  return respond({ok:true});
 }
 async function member(env,eventId,userId){return env.DB.prepare("SELECT 1 FROM shift_assignments WHERE event_id=? AND user_id=? AND status='confirmed'").bind(eventId,userId).first();}
 async function canManageEvent(env,user,eventId){
@@ -677,22 +695,57 @@ async function assignCrew(request,env,actor,eventId){
   return respond({ok:true});
 }
 
-async function approveAssignment(env,actor,id){const assignment=await env.DB.prepare("SELECT a.id,a.role_id,a.user_id,a.status,u.email,u.name,r.title role_title,r.tier,r.capacity,e.title event_title,e.venue,e.city,e.starts_at,e.call_time FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id JOIN events e ON e.id=a.event_id WHERE a.id=?").bind(id).first();if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);const member=await env.DB.prepare('SELECT tier,status FROM users WHERE id=?').bind(assignment.user_id).first();if(member.status!=='active'||member.tier<assignment.tier)return respond({error:'This staff member no longer qualifies for this role.'},400);const confirmed=await env.DB.prepare("UPDATE shift_assignments SET status='confirmed' WHERE id=? AND status='requested' AND (SELECT COUNT(*) FROM shift_assignments WHERE role_id=? AND status='confirmed')<? RETURNING id").bind(id,assignment.role_id,assignment.capacity).first();if(!confirmed)return respond({error:'This role is already full or has just been allocated.'},409);await email(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,eventEmailBody('You are confirmed for this event as '+assignment.role_title+'. Please keep this time available and review the details below. Any future changes will be sent through TroopCloud.',assignment,assignment.role_title),assignment.email);await push(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You are confirmed as '+assignment.role_title+'.','/');await audit(env,actor,'assignment.approved','assignment',id,assignment.event_title);return respond({ok:true});}
-async function declineAssignment(env,actor,id){const assignment=await env.DB.prepare("SELECT a.id,a.status,a.user_id,u.email,e.title event_title,e.venue,e.city,e.starts_at,e.call_time,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.id=?").bind(id).first();if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);await env.DB.prepare("UPDATE shift_assignments SET status='declined' WHERE id=?").bind(id).run();await email(env,assignment.user_id,'Shift request update: '+assignment.event_title,eventEmailBody('Your request was not selected for this event because the available places have been allocated. Please keep checking Upcoming Events for other suitable opportunities.',assignment,assignment.role_title),assignment.email);await push(env,assignment.user_id,'Shift request update: '+assignment.event_title,'Your shift request was not selected for this event.','/');await audit(env,actor,'assignment.declined','assignment',id,assignment.event_title);return respond({ok:true});}
+async function approveAssignment(env,actor,id){
+  const assignment=await env.DB.prepare("SELECT a.id,a.role_id,a.user_id,a.status,u.email,u.name,r.title role_title,r.tier,r.capacity,e.title event_title,e.venue,e.city,e.starts_at,e.call_time FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id JOIN events e ON e.id=a.event_id WHERE a.id=?").bind(id).first();
+  if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);
+  const member=await env.DB.prepare('SELECT tier,status FROM users WHERE id=?').bind(assignment.user_id).first();
+  if(!member||member.status!=='active'||member.tier<assignment.tier)return respond({error:'This staff member no longer qualifies for this role.'},400);
+  const confirmed=await env.DB.prepare("UPDATE shift_assignments SET status='confirmed' WHERE id=? AND status='requested' AND (SELECT COUNT(*) FROM shift_assignments WHERE role_id=? AND status='confirmed')<? RETURNING id").bind(id,assignment.role_id,assignment.capacity).first();
+  if(!confirmed)return respond({error:'This role is already full or has just been allocated.'},409);
+  await env.DB.prepare('DELETE FROM assignment_waitlist WHERE assignment_id=?').bind(id).run();
+  await email(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,eventEmailBody('You are confirmed for this event as '+assignment.role_title+'. Please keep this time available and review the details below. Any future changes will be sent through TroopCloud.',assignment,assignment.role_title),assignment.email,assignment.name);
+  await push(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You are confirmed as '+assignment.role_title+'.','/');
+  await audit(env,actor,'assignment.approved','assignment',id,assignment.event_title);
+  return respond({ok:true});
+}
+async function declineAssignment(env,actor,id){
+  const assignment=await env.DB.prepare("SELECT a.id,a.status,a.user_id,u.email,u.name,e.title event_title,e.venue,e.city,e.starts_at,e.call_time,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.id=?").bind(id).first();
+  if(!assignment||assignment.status!=='requested')return respond({error:'Application not found.'},404);
+  await env.DB.batch([env.DB.prepare("UPDATE shift_assignments SET status='declined' WHERE id=? AND status='requested'").bind(id),env.DB.prepare('DELETE FROM assignment_waitlist WHERE assignment_id=?').bind(id)]);
+  await email(env,assignment.user_id,'Shift request update: '+assignment.event_title,eventEmailBody('Your request was not selected for this event because the available places have been allocated. Please keep checking Upcoming Events for other suitable opportunities.',assignment,assignment.role_title),assignment.email,assignment.name);
+  await push(env,assignment.user_id,'Shift request update: '+assignment.event_title,'Your shift request was not selected for this event.','/');
+  await audit(env,actor,'assignment.declined','assignment',id,assignment.event_title);
+  return respond({ok:true});
+}
 async function removeAssignment(request,env,actor,id){
   const body=await request.json().catch(()=>({})),reason=safeText(body.reason,200);
   if(!reason)return respond({error:'Enter a removal reason of up to 200 characters.'},400);
-  const assignment=await env.DB.prepare("SELECT a.id,a.user_id,a.status,u.email,u.name,e.id event_id,e.status event_status,e.title event_title,e.venue,e.city,e.starts_at,e.call_time,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.id=?").bind(id).first();
+  const assignment=await env.DB.prepare("SELECT a.id,a.role_id,a.user_id,a.status,u.email,u.name,e.id event_id,e.status event_status,e.title event_title,e.venue,e.city,e.starts_at,e.call_time,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.id=?").bind(id).first();
   if(!assignment||assignment.status!=='confirmed')return respond({error:'Confirmed crew assignment not found.'},404);
   if(!['open','closed'].includes(assignment.event_status))return respond({error:'Crew can only be removed from an open or closed event.'},409);
   const removed=await env.DB.prepare("UPDATE shift_assignments SET status='cancelled',cancel_reason=? WHERE id=? AND status='confirmed'").bind('Removed by supervisor: '+reason,id).run();
   if(!Number(removed.meta?.changes))return respond({error:'This crew assignment has already changed. Refresh the roster and try again.'},409);
+  await notifyStandbyForVacancy(env,assignment.event_id,assignment.role_id,assignment);
   await email(env,assignment.user_id,'Shift assignment removed: '+assignment.event_title,eventEmailBody('A supervisor has removed you from this event. Reason: '+reason+'. Please contact your supervisor if you have questions.',assignment,assignment.role_title),assignment.email,assignment.name);
   await push(env,assignment.user_id,'Shift assignment removed: '+assignment.event_title,'A supervisor removed you from the '+assignment.role_title+' shift.','/');
   await audit(env,actor,'assignment.removed','assignment',id,'Removed by supervisor');
   return respond({ok:true});
 }
-async function standbyAssignment(env,user,id){await ensureOperationsSchema(env);const assignment=await env.DB.prepare("SELECT id,event_id,role_id,user_id,status FROM shift_assignments WHERE id=?").bind(id).first();if(!assignment||assignment.status!=='requested')return respond({error:'Only an active request can be placed on standby.'},404);await env.DB.prepare("INSERT OR REPLACE INTO assignment_waitlist (assignment_id,event_id,role_id,user_id,added_by) VALUES (?,?,?,?,?)").bind(id,assignment.event_id,assignment.role_id,assignment.user_id,user.id).run();await audit(env,user,'assignment.standby','assignment',id,'');return respond({ok:true});}
+async function standbyAssignment(env,actor,id){
+  await ensureOperationsSchema(env);
+  if(!await canManageAssignment(env,actor,id))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this assignment.'},403);
+  const assignment=await env.DB.prepare("SELECT a.id,a.event_id,a.role_id,a.user_id,a.status,u.email,u.name,e.title event_title,e.venue,e.city,e.starts_at,e.call_time,e.status event_status,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.id=?").bind(id).first();
+  if(!assignment||assignment.status!=='requested')return respond({error:'Only an active request can be placed on standby.'},404);
+  if(!['open','closed'].includes(assignment.event_status)||new Date(assignment.starts_at).getTime()<=Date.now())return respond({error:'Standby is only available before an open or closed event starts.'},409);
+  const existing=await env.DB.prepare('SELECT 1 FROM assignment_waitlist WHERE assignment_id=?').bind(id).first();
+  if(existing)return respond({error:'This staff member is already on standby.'},409);
+  await env.DB.prepare("INSERT INTO assignment_waitlist (assignment_id,event_id,role_id,user_id,added_by) VALUES (?,?,?,?,?)").bind(id,assignment.event_id,assignment.role_id,assignment.user_id,actor.id).run();
+  const body=eventEmailBody('You are now on standby for this role. You are not yet confirmed, but we will notify you if a place becomes available.',assignment,assignment.role_title);
+  await email(env,assignment.user_id,'You are on standby: '+assignment.event_title,body,assignment.email,assignment.name);
+  await push(env,assignment.user_id,'You are on standby: '+assignment.event_title,'We will notify you if a '+assignment.role_title+' place becomes available.','/');
+  await audit(env,actor,'assignment.standby','assignment',id,'');
+  return respond({ok:true});
+}
 async function staffCheckIn(request,env,user,eventId){
   await ensureOperationsSchema(env);
   if(user.role!=='staff'||!await member(env,eventId,user.id))return respond({error:'Only confirmed staff can check in to this event.'},403);
@@ -719,6 +772,24 @@ async function staffCheckIn(request,env,user,eventId){
   return respond({ok:true,status:'checked_in',locationVerified:fenced});
 } 
 async function recordAttendance(request,env,user,eventId){await ensureOperationsSchema(env);const body=await request.json(),staffUserId=Number(body.staffUserId),status=String(body.status||'');if(!['checked_in','late','no_show'].includes(status)||!await member(env,eventId,staffUserId))return respond({error:'Choose a confirmed crew member and valid attendance status.'},400);await env.DB.prepare("INSERT INTO attendance (event_id,user_id,status,note,recorded_by,recorded_at) VALUES (?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(event_id,user_id) DO UPDATE SET status=excluded.status,note=excluded.note,recorded_by=excluded.recorded_by,recorded_at=CURRENT_TIMESTAMP").bind(eventId,staffUserId,status,String(body.note||'').slice(0,500),user.id).run();await audit(env,user,'attendance.recorded','event',eventId,status+' for user '+staffUserId);return respond({ok:true});}
+async function promoteStandbyAssignment(env,actor,id){
+  await ensureOperationsSchema(env);
+  if(!await canManageAssignment(env,actor,id))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this assignment.'},403);
+  const assignment=await env.DB.prepare("SELECT a.id,a.event_id,a.role_id,a.user_id,a.status,w.assignment_id standby,u.email,u.name,u.tier,u.status user_status,r.title role_title,r.tier role_tier,r.capacity,e.title event_title,e.venue,e.city,e.starts_at,e.call_time,e.status event_status FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id JOIN events e ON e.id=a.event_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.id=?").bind(id).first();
+  if(!assignment||assignment.status!=='requested'||!assignment.standby)return respond({error:'Standby assignment not found.'},404);
+  if(!['open','closed'].includes(assignment.event_status)||new Date(assignment.starts_at).getTime()<=Date.now())return respond({error:'Standby can only be promoted before an open or closed event starts.'},409);
+  if(assignment.user_status!=='active'||Number(assignment.tier)<Number(assignment.role_tier))return respond({error:'This staff member no longer qualifies for this role.'},400);
+  const overlap=await assignmentOverlap(env,assignment.user_id,assignment.event_id);
+  if(overlap)return respond({error:'This staff member already has a confirmed shift that overlaps with '+overlap.title+'.'},409);
+  const confirmed=await env.DB.prepare("UPDATE shift_assignments SET status='confirmed' WHERE id=? AND status='requested' AND (SELECT COUNT(*) FROM shift_assignments WHERE role_id=? AND status='confirmed')<? RETURNING id").bind(id,assignment.role_id,assignment.capacity).first();
+  if(!confirmed)return respond({error:'This role is already full or has just been allocated.'},409);
+  await env.DB.prepare('DELETE FROM assignment_waitlist WHERE assignment_id=?').bind(id).run();
+  const body=eventEmailBody('You have been promoted from standby and are now confirmed for this event as '+assignment.role_title+'. Please review the details below.',assignment,assignment.role_title);
+  await email(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,body,assignment.email,assignment.name);
+  await push(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You have been promoted from standby as '+assignment.role_title+'.','/');
+  await audit(env,actor,'assignment.promoted','assignment',id,'Promoted from standby');
+  return respond({ok:true});
+}
 async function assignSupervisor(request,env,actor,eventId){
   const body=await request.json().catch(()=>({})),supervisorId=Number(body.supervisorId);
   if(!Number.isInteger(supervisorId)||supervisorId<1)return respond({error:'Choose an active supervisor for this event.'},400);

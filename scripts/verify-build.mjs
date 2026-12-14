@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { RELEASE_ID, RELEASE_TOKEN } from '../release.mjs';
 
 const root=process.cwd(),publicDir=join(root,'public');
 const fail=message=>{throw new Error('Build verification failed: '+message)};
@@ -15,21 +16,29 @@ if(!existsSync(join(publicDir,'index.html')))fail('public/index.html was not pre
 if(!existsSync(join(publicDir,'_headers')))fail('public/_headers was not prepared');
 
 const index=read(join(publicDir,'index.html'));
+if(index.includes(RELEASE_TOKEN))fail('public/index.html contains an unresolved release token');
 const references=[...index.matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/g)]
   .map(match=>match[1]).filter(isLocal).map(localPath);
 for(const path of references)if(!existsSync(join(publicDir,path)))fail('index.html references missing asset '+path);
+for(const value of [...index.matchAll(/(?:src|href)\s*=\s*["']([^"']+)/g)].map(match=>match[1]).filter(value=>/\.(?:css|js)(?:\?|$)/.test(value))){
+  if(!new URL(value,'https://troopcloud.invalid').searchParams.get('r')===RELEASE_ID)fail('release query is missing from '+value);
+  if(new URL(value,'https://troopcloud.invalid').searchParams.get('r')!==RELEASE_ID)fail('release query does not match '+value);
+}
 
 for(const path of references.filter(path=>path.endsWith('.js'))){
   try{new Function(read(join(publicDir,path)))}catch(error){fail(path+' has invalid JavaScript: '+error.message)}
 }
 
 const serviceWorker=read(join(publicDir,'sw.js'));
+if(serviceWorker.includes(RELEASE_TOKEN))fail('public/sw.js contains an unresolved release token');
+if(!serviceWorker.includes("const RELEASE='"+RELEASE_ID+"'"))fail('service worker release does not match the build release');
 try{new Function(serviceWorker)}catch(error){fail('sw.js has invalid JavaScript: '+error.message)}
 const shellMatch=serviceWorker.match(/const APP_SHELL\s*=\s*\[([\s\S]*?)\];/);
 if(!shellMatch)fail('sw.js does not declare APP_SHELL');
 const shellAssets=[...shellMatch[1].matchAll(/['"]([^'"]+)['"]/g)]
   .map(match=>match[1]).filter(isLocal).map(localPath);
 for(const path of shellAssets)if(!existsSync(join(publicDir,path)))fail('sw.js APP_SHELL references missing asset '+path);
+if(shellAssets.includes('index.html'))fail('sw.js must not precache a mutable index shell');
 
 let worker=read(join(root,'worker.js'))
   .replace(/^import .*;$/gm,'')

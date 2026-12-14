@@ -41,11 +41,11 @@ button,.action,.outline,.back,.badge,.install-mini{
   color-scheme:light;
   --night:#f2f6fb;--panel:#fff;--panel-2:#f7faff;--line:#cad9e8;
   --text:#132d48;--muted:#58708a;--ink:#132d48;--ink-2:#244968;--ink-3:#e9f2fb;
-  --ice:#f5f9fe;--blue:#176de8;--blue-2:#176de8;--mint:#087c6d;--green:#087c6d;
+  --ice:#f5f9fe;--blue:#176de8;--blue-2:#176de8;--mint:#176de8;--green:#176de8;
   --gold:#925e00;--danger:#b42e4e;
 }
 :root[data-theme="light"] body{
-  background:radial-gradient(circle at 6% -8%,#dceefe 0,transparent 33%),radial-gradient(circle at 96% 0,#ddf5ee 0,transparent 29%),#f2f6fb;
+  background:radial-gradient(circle at 6% -8%,#dceefe 0,transparent 33%),radial-gradient(circle at 96% 0,#eef6ff 0,transparent 29%),#f2f6fb;
   color:var(--text);
 }
 :root[data-theme="light"] :where(.auth-card,.panel,.event,.form-section,.profile-strip,.event-detail,.event-detail-block,.event-notes,.event-roles,.about-grid article,.role-builder,.manage-staff-card,.manage-profile-metrics>div,.manage-profile-section,.tc-today-card,.tc-schedule-row,.tc-dialog,.tc-dialog>div,.modal,.sheet,.profile-photo-tools,.profile-photo-menu,.profile-photo-viewer,.chat-image-viewer){
@@ -65,7 +65,7 @@ button,.action,.outline,.back,.badge,.install-mini{
 :root[data-theme="light"] .tabs button.active{
   background:#176de8!important;border-color:#176de8!important;color:#fff!important;box-shadow:0 7px 16px rgba(23,109,232,.20)!important;
 }
-:root[data-theme="light"] :where(.action,.chat-send,.headcount-actions button[data-attendance="checked_in"]){background:#087c6d!important;border-color:#087c6d!important;color:#fff!important}
+:root[data-theme="light"] :where(.action,.chat-send,.headcount-actions button[data-attendance="checked_in"]){background:#176de8!important;border-color:#176de8!important;color:#fff!important}
 :root[data-theme="light"] :where(.action.outline,.outline,.back,.badge,.install-mini,.file-action span){
   background:#fff!important;border-color:#9ebbd3!important;color:#155f8e!important;
 }
@@ -77,14 +77,14 @@ button,.action,.outline,.back,.badge,.install-mini{
   background:rgba(249,252,255,.97)!important;border-color:#c8d8e8!important;box-shadow:0 -8px 24px rgba(29,67,105,.11)!important;
 }
 :root[data-theme="light"] .bottom button{background:transparent!important;color:#627991!important;border-color:transparent!important;box-shadow:none!important}
-:root[data-theme="light"] .bottom button.active{background:#e1f2ee!important;color:#087c6d!important;border-color:#b8ded6!important}
+:root[data-theme="light"] .bottom button.active{background:#e4efff!important;color:#176de8!important;border-color:#b6d2f1!important}
 :root[data-theme="light"] .bottom button :is(svg,path){stroke:currentColor!important;fill:none}
 :root[data-theme="light"] .bottom button .nav-cloud,:root[data-theme="light"] .bottom button .nav-icon{color:currentColor!important}
 :root[data-theme="light"] :where(.tc-dialog,.chat-header,.chat-feed,.chat-compose,.event-chat,.chat-image-toolbar){
   background:#f8fbff!important;color:var(--text)!important;border-color:#cad9e8!important;
 }
 :root[data-theme="light"] :where(.chat-bubble){background:#eaf2fb!important;color:#173a5a!important;border-color:#c7d9e9!important}
-:root[data-theme="light"] :where(.chat-bubble.mine){background:#dff3ec!important;color:#123e37!important;border-color:#b8dfd5!important}
+:root[data-theme="light"] :where(.chat-bubble.mine){background:#dfeeff!important;color:#123f6b!important;border-color:#aecdec!important}
 :root[data-theme="light"] :where(.profile-photo-tools svg,.profile-photo-tools svg path,.nav-icon svg,.chat-photo-button svg){stroke:#17618d!important;color:#17618d!important}
 :root[data-theme="light"] .notice{background:linear-gradient(120deg,#e8f5ff,#f7fcff)!important;color:#173e5e!important;border-color:#afd0e8!important;box-shadow:0 14px 36px rgba(22,70,108,.16)!important}
 :root[data-theme="light"] .privacy-link{color:#17618d!important}

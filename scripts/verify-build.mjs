@@ -62,9 +62,11 @@ if(!app.includes('Emjay Muller leads the UI/UX and coding prompts')||!app.includ
 if(!app.includes('my-shifts-page')||!app.includes('my-shift-card'))fail('My shifts workspace is incomplete');
 if(!existsSync(join(publicDir,'troopcloud-release.css')))fail('release visual baseline was not prepared');
 const lightMode=read(join(publicDir,'troopcloud-light-mode.css'));
+const lightTheme=read(join(publicDir,'troopcloud-theme.css'))+read(join(publicDir,'troopcloud-release.css'));
 for(const selector of ['.manage-block','.event-filter select','.event-chat','.tabs button.active','.privacy-document','.section>:not(.event','.my-shift-card'])if(!lightMode.includes(selector))fail('light mode coverage is missing '+selector);
 if(!lightMode.includes('.back{'))fail('light mode must keep page back controls transparent');
 if(/(?:#0b223d|#102b49|#0a1a30|#091b31|#0a1930|#142b4d)/i.test(lightMode))fail('light mode must not introduce a known dark surface shade');
+if(/(?:#087c6d|#73aaa4|#d8f7f0|#d8f3eb|#ddf5ee|#e1f2ee|#b8ded6|#dff3ec|#123e37|#b8dfd5)/i.test(lightTheme))fail('light mode retains a legacy teal token');
 console.log('Verified TroopCloud public assets, active registration flow, venue check-in safeguards, service-worker shell and Worker syntax.');
 
 // Build configuration retry marker.

@@ -38,7 +38,9 @@ export default {
 };
 
 async function serveAsset(request, env) {
-  const asset=await env.ASSETS.fetch(request),headers=new Headers(asset.headers);
+  const asset=await env.ASSETS.fetch(request),headers=new Headers(asset.headers),url=new URL(request.url);
+  const shell=url.pathname==='/'||url.pathname==='/index.html'||url.pathname==='/sw.js'||url.pathname==='/manifest.webmanifest';
+  headers.set('Cache-Control',shell?'no-store, max-age=0, must-revalidate':url.searchParams.has('r')?'public, max-age=31536000, immutable':'no-cache, max-age=0, must-revalidate');
   headers.set('X-Content-Type-Options','nosniff');
   headers.set('X-Frame-Options','DENY');
   headers.set('Referrer-Policy','strict-origin-when-cross-origin');

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { RELEASE_ID, RELEASE_TOKEN } from '../release.mjs';
 
 const root=process.cwd(),publicDir=join(root,'public');
 const fail=message=>{throw new Error('Build verification failed: '+message)};
@@ -15,21 +16,28 @@ if(!existsSync(join(publicDir,'index.html')))fail('public/index.html was not pre
 if(!existsSync(join(publicDir,'_headers')))fail('public/_headers was not prepared');
 
 const index=read(join(publicDir,'index.html'));
+if(index.includes(RELEASE_TOKEN))fail('public/index.html contains an unresolved release token');
 const references=[...index.matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/g)]
   .map(match=>match[1]).filter(isLocal).map(localPath);
 for(const path of references)if(!existsSync(join(publicDir,path)))fail('index.html references missing asset '+path);
+for(const value of [...index.matchAll(/(?:src|href)\s*=\s*["']([^"']+)/g)].map(match=>match[1]).filter(value=>/\.(?:css|js)(?:\?|$)/.test(value))){
+  if(new URL(value,'https://troopcloud.invalid').searchParams.get('r')!==RELEASE_ID)fail('release query does not match '+value);
+}
 
 for(const path of references.filter(path=>path.endsWith('.js'))){
   try{new Function(read(join(publicDir,path)))}catch(error){fail(path+' has invalid JavaScript: '+error.message)}
 }
 
 const serviceWorker=read(join(publicDir,'sw.js'));
+if(serviceWorker.includes(RELEASE_TOKEN))fail('public/sw.js contains an unresolved release token');
+if(!serviceWorker.includes("const RELEASE='"+RELEASE_ID+"'"))fail('service worker release does not match the build release');
 try{new Function(serviceWorker)}catch(error){fail('sw.js has invalid JavaScript: '+error.message)}
 const shellMatch=serviceWorker.match(/const APP_SHELL\s*=\s*\[([\s\S]*?)\];/);
 if(!shellMatch)fail('sw.js does not declare APP_SHELL');
 const shellAssets=[...shellMatch[1].matchAll(/['"]([^'"]+)['"]/g)]
   .map(match=>match[1]).filter(isLocal).map(localPath);
 for(const path of shellAssets)if(!existsSync(join(publicDir,path)))fail('sw.js APP_SHELL references missing asset '+path);
+if(shellAssets.includes('index.html'))fail('sw.js must not precache a mutable index shell');
 
 let worker=read(join(root,'worker.js'))
   .replace(/^import .*;$/gm,'')
@@ -44,8 +52,11 @@ for(const marker of ['id="privacyAccepted"','id="sendRegistrationOtp"','id="show
 for(const marker of ['id="showResetPassword"','id="showSetupPassword"'])if(!app.includes(marker))fail('app.js is missing password visibility control '+marker);
 for(const marker of ['navigator.geolocation.getCurrentPosition','data-tc-geofence'])if(!eventDayTools.includes(marker))fail('troopcloud-event-day.js is missing venue check-in control '+marker);
 for(const marker of ['event_action_locks','checkin_radius_m','eventDayKey(event.starts_at)!==eventDayKey(new Date().toISOString())'])if(!worker.includes(marker))fail('worker.js is missing release-safety control '+marker);
-const registrationVersion=app.match(/\/sw\.js\?v=(\d+)/),cacheVersion=serviceWorker.match(/const CACHE=['"]troopcloud-shell-v(\d+)['"]/);
-if(!registrationVersion||!cacheVersion||registrationVersion[1]!==cacheVersion[1])fail('app.js and sw.js service-worker cache versions do not match');
+if(!app.includes('/sw.js?r='+RELEASE_ID))fail('app.js does not register this release service worker');
+if(!serviceWorker.includes("const CACHE='troopcloud-release-'+RELEASE"))fail('service worker cache is not isolated by release');
+if(registration.includes('Light mode enabled.')||registration.includes('Dark mode enabled.'))fail('appearance controls must not show mode-change notices');
+if(!registration.includes('data-theme-preference'))fail('appearance controls are missing');
+if(!existsSync(join(publicDir,'troopcloud-release.css')))fail('release visual baseline was not prepared');
 console.log('Verified TroopCloud public assets, active registration flow, venue check-in safeguards, service-worker shell and Worker syntax.');
 
 // Build configuration retry marker.

@@ -279,7 +279,7 @@ async function unsubscribePush(request,env,user){
   return respond({ok:true});
 }
 // One query to find every subscription, parallel delivery, one batch to log results.
-async function pushMany(env,userIds,title,body,url='/'){
+async function pushMany(env,userIds,title,body,url='/',options={}){
   const ids=[...new Set((userIds||[]).map(Number).filter(Boolean))];
   if(!pushReady(env)||!ids.length)return;
   try{
@@ -303,10 +303,13 @@ async function pushMany(env,userIds,title,body,url='/'){
         return {sub,status:'failed',gone:code===404||code===410};
       }
     }));
-    const statements=results.map(r=>env.DB.prepare('INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)').bind(r.sub.user_id,'push',title,body,r.status));
-    for(const r of results)if(r.gone)statements.push(env.DB.prepare('DELETE FROM push_subscriptions WHERE id=?').bind(r.sub.id));
+    const statements=[];
+    for(const result of results){
+      if(options.logSuccess!==false||result.status==='failed')statements.push(env.DB.prepare('INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)').bind(result.sub.user_id,'push',redactNotificationLog(title),redactNotificationLog(body),result.status));
+      if(result.gone)statements.push(env.DB.prepare('DELETE FROM push_subscriptions WHERE id=?').bind(result.sub.id));
+    }
     for(let i=0;i<statements.length;i+=50)await env.DB.batch(statements.slice(i,i+50));
-  }catch(error){console.error('Push notification setup failed',String(error));}
+  }catch(error){console.error('Push notification setup failed',String(error))}
 }
 function push(env,userId,title,body,url='/'){return userId?defer(pushMany(env,[userId],title,body,url)):Promise.resolve()}
 async function pushSupervisors(env,title,body,url='/'){
@@ -330,15 +333,35 @@ async function pushConfirmedCrew(env,eventId,title,body,url='/',excludeUserId=nu
   const crew=await env.DB.prepare("SELECT DISTINCT a.user_id FROM shift_assignments a JOIN users u ON u.id=a.user_id WHERE a.event_id=? AND a.status='confirmed' AND u.status='active'").bind(eventId).all();
   return defer(pushMany(env,crew.results.filter(u=>u.user_id!==excludeUserId).map(u=>u.user_id),title,body,url));
 }
+async function openChatUsers(env,eventId,userIds){
+  const ids=[...new Set((userIds||[]).map(Number).filter(Boolean))];
+  if(!env.EVENT_CHAT||!ids.length)return new Set();
+  try{
+    const stub=env.EVENT_CHAT.get(env.EVENT_CHAT.idFromName('event-'+eventId));
+    const response=await stub.fetch('https://chat/connected',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userIds:ids})});
+    if(!response.ok)return new Set();
+    const data=await response.json();
+    return new Set((data.connected||[]).map(Number));
+  }catch{return new Set()}
+}
+async function allowChatPush(env,eventId,userId){
+  await ensureOperationsSchema(env);
+  const windowId=Math.floor(Date.now()/1000/120),key='chat-push:'+eventId+':'+userId;
+  const result=await env.DB.prepare("INSERT INTO rate_limits (key,window,hits,expires) VALUES (?,?,1,?) ON CONFLICT(key) DO UPDATE SET hits=CASE WHEN rate_limits.window=excluded.window THEN rate_limits.hits+1 ELSE 1 END,window=excluded.window,expires=excluded.expires RETURNING hits").bind(key,windowId,(windowId+1)*120).first();
+  return Number(result?.hits)===1;
+}
+
 async function pushEventChatAudience(env,eventId,title,body,url='/',excludeUserId=null){
   const [crew,event]=await Promise.all([
     env.DB.prepare("SELECT DISTINCT a.user_id FROM shift_assignments a JOIN users u ON u.id=a.user_id WHERE a.event_id=? AND a.status='confirmed' AND u.status='active'").bind(eventId).all(),
-    env.DB.prepare('SELECT supervisor_id FROM events WHERE id=?').bind(eventId).first()
+    env.DB.prepare("SELECT u.id supervisor_id FROM events e JOIN users u ON u.id=e.supervisor_id WHERE e.id=? AND u.status='active'").bind(eventId).first()
   ]);
-  const recipients=new Set(crew.results.map(u=>Number(u.user_id)));
+  const recipients=new Set(crew.results.map(user=>Number(user.user_id)));
   if(event?.supervisor_id)recipients.add(Number(event.supervisor_id));
   if(excludeUserId)recipients.delete(Number(excludeUserId));
-  return defer(pushMany(env,[...recipients],title,body,url));
+  const online=await openChatUsers(env,eventId,[...recipients]),deliver=[];
+  for(const userId of recipients)if(!online.has(userId)&&await allowChatPush(env,eventId,userId))deliver.push(userId);
+  return defer(pushMany(env,deliver,title,body,url,{logSuccess:false}));
 }
 async function pushEligibleStaff(env,eventId,title,body){
   await ensureOperationsSchema(env);
@@ -393,7 +416,8 @@ async function purgeExpired(env){
       env.DB.prepare("DELETE FROM password_resets WHERE datetime(expires_at)<=datetime('now') OR used_at IS NOT NULL"),
       env.DB.prepare("DELETE FROM owner_access_codes WHERE datetime(expires_at)<=datetime('now') OR used_at IS NOT NULL"),
       env.DB.prepare("DELETE FROM rate_limits WHERE expires<?").bind(Math.floor(Date.now()/1000)),
-      env.DB.prepare("DELETE FROM event_creation_requests WHERE datetime(created_at)<datetime('now','-1 day')")
+      env.DB.prepare("DELETE FROM event_creation_requests WHERE datetime(created_at)<datetime('now','-1 day')"),
+      env.DB.prepare("DELETE FROM notification_log WHERE datetime(created_at)<datetime('now','-90 days')")
     ]);
   }catch(error){console.error('Expired data cleanup failed',String(error))}
 }
@@ -655,7 +679,7 @@ async function messagePhoto(request,env,user,eventId,ctx){if(!env.DOCUMENTS)retu
 async function messagePhotoFile(env,user,eventId,messageId){if(!env.DOCUMENTS||!await chatMember(env,eventId,user))return respond({error:'Photo unavailable.'},403);await ensureOperationsSchema(env);const message=await env.DB.prepare('SELECT image_key,image_content_type FROM event_messages WHERE id=? AND event_id=?').bind(messageId,eventId).first();if(!message?.image_key)return respond({error:'Photo unavailable.'},404);const object=await env.DOCUMENTS.get(message.image_key);if(!object)return respond({error:'Photo unavailable.'},404);return new Response(object.body,{headers:{'Content-Type':message.image_content_type||'image/jpeg','Cache-Control':'private, max-age=3600','X-Content-Type-Options':'nosniff'}})}
 async function chatMemberPhoto(env,user,eventId,userId){if(!await chatMember(env,eventId,user))return respond({error:'Photo unavailable.'},403);const allowed=await env.DB.prepare("SELECT 1 FROM shift_assignments WHERE event_id=? AND user_id=? AND status='confirmed' UNION SELECT 1 FROM events WHERE id=? AND supervisor_id=?").bind(eventId,userId,eventId,userId).first();if(!allowed)return respond({error:'Photo unavailable.'},404);return profilePhoto(env,user,userId)}
 async function reactToMessage(request,env,user,eventId,messageId){await ensureOperationsSchema(env);if(!await chatMember(env,eventId,user))return respond({error:'Join this event to react.'},403);const emoji=String((await request.json().catch(()=>({}))).emoji||''),allowed=['👍','❤️','😂','😮','😢','🙏'];if(!allowed.includes(emoji))return respond({error:'Choose a valid reaction.'},400);const message=await env.DB.prepare('SELECT id FROM event_messages WHERE id=? AND event_id=?').bind(messageId,eventId).first();if(!message)return respond({error:'Message not found.'},404);const existing=await env.DB.prepare('SELECT 1 FROM event_message_reactions WHERE message_id=? AND user_id=? AND emoji=?').bind(messageId,user.id,emoji).first();if(existing)await env.DB.prepare('DELETE FROM event_message_reactions WHERE message_id=? AND user_id=? AND emoji=?').bind(messageId,user.id,emoji).run();else{await env.DB.prepare('DELETE FROM event_message_reactions WHERE message_id=? AND user_id=?').bind(messageId,user.id).run();await env.DB.prepare('INSERT INTO event_message_reactions (message_id,user_id,emoji) VALUES (?,?,?)').bind(messageId,user.id,emoji).run()}const reactions=await reactionsForMessage(env,messageId,user.id);await publishChat(env,eventId,{type:'reaction',messageId,reactions});return respond({ok:true,messageId,reactions})}
-async function connectEventChat(request,env,user,eventId){if(!await chatMember(env,eventId,user))return respond({error:'Join this event to enter its group chat.'},403);if(request.headers.get('Upgrade')!=='websocket')return respond({error:'WebSocket upgrade required.'},426);const origin=request.headers.get('Origin');if(origin&&origin!==new URL(request.url).origin)return respond({error:'Cross-site connections are not allowed.'},403);if(!env.EVENT_CHAT)return respond({error:'Live chat is not configured yet.'},503);const stub=env.EVENT_CHAT.get(env.EVENT_CHAT.idFromName('event-'+eventId));return stub.fetch('https://chat/connect',{headers:{Upgrade:'websocket'}})}
+async function connectEventChat(request,env,user,eventId){if(!await chatMember(env,eventId,user))return respond({error:'Join this event to enter its group chat.'},403);if(request.headers.get('Upgrade')!=='websocket')return respond({error:'WebSocket upgrade required.'},426);const origin=request.headers.get('Origin');if(origin&&origin!==new URL(request.url).origin)return respond({error:'Cross-site connections are not allowed.'},403);if(!env.EVENT_CHAT)return respond({error:'Live chat is not configured yet.'},503);const stub=env.EVENT_CHAT.get(env.EVENT_CHAT.idFromName('event-'+eventId));return stub.fetch('https://chat/connect',{headers:{Upgrade:'websocket','X-Chat-User-ID':String(user.id)}})}
 async function crew(env,user,eventId){if(!await member(env,eventId,user.id)&&!await canManageEvent(env,user,eventId))return respond({error:'Join this event to view its crew.'},403);const result=await env.DB.prepare("SELECT u.id,u.name,u.surname,u.tier,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id WHERE a.event_id=? AND a.status='confirmed'").bind(eventId).all();return respond({crew:result.results});}
 async function peer(request,env,user,eventId){const body=await request.json(),event=await env.DB.prepare("SELECT status FROM events WHERE id=?").bind(eventId).first();if(!event||event.status!=='completed')return respond({error:'Peer feedback opens when an event is completed.'},400);if(!await member(env,eventId,user.id)||!await member(env,eventId,body.toUserId))return respond({error:'Feedback is limited to crew who worked this event.'},403);if(Number(body.toUserId)===user.id||!['trooper','needs_support'].includes(body.kind))return respond({error:'Choose a valid co-worker and feedback type.'},400);await env.DB.prepare("INSERT OR REPLACE INTO peer_feedback (event_id,from_user_id,to_user_id,kind) VALUES (?,?,?,?)").bind(eventId,user.id,body.toUserId,body.kind).run();await audit(env,user,'crew.peer_feedback','user',Number(body.toUserId),'Event '+eventId);return respond({ok:true});}
 async function supervisorFeedback(request,env,user,eventId){await ensureOperationsSchema(env);const body=await request.json(),rating=Number(body.rating),note=String(body.note||'').trim();const event=await env.DB.prepare('SELECT status,supervisor_id FROM events WHERE id=?').bind(eventId).first();if(!event||event.status!=='completed')return respond({error:'Supervisor feedback opens once the event is completed.'},400);if(!event.supervisor_id)return respond({error:'No event supervisor was assigned for this event.'},400);if(Number(event.supervisor_id)===Number(user.id))return respond({error:'You cannot rate yourself as the event supervisor.'},403);const eligible=user.role==='supervisor'||Boolean(await member(env,eventId,user.id));if(!eligible||!Number.isInteger(rating)||rating<1||rating>5)return respond({error:'Choose a rating from 1 to 5.'},400);await env.DB.prepare('INSERT OR REPLACE INTO supervisor_feedback (event_id,from_user_id,supervisor_user_id,rating,note) VALUES (?,?,?,?,?)').bind(eventId,user.id,event.supervisor_id,rating,note.slice(0,1000)).run();await audit(env,user,'supervisor.feedback','user',event.supervisor_id,'Event '+eventId);return respond({ok:true})}
@@ -938,7 +962,8 @@ async function emailConfirmedCrew(env,eventId,subject,body,excludeUserId=null){c
 function email(env,userId,subject,body,to,preferredName='',action=null){return defer(emailNow(env,userId,subject,body,to,preferredName,action))}
 async function emailRecipientName(env,userId,to,preferredName=''){const supplied=String(preferredName||'').trim().replace(/[<>\n\r]/g,'').slice(0,60);if(supplied)return supplied;try{const row=userId?await env.DB.prepare('SELECT name FROM users WHERE id=?').bind(userId).first():await env.DB.prepare('SELECT name FROM users WHERE lower(email)=lower(?) LIMIT 1').bind(String(to||'')).first();const name=String(row?.name||'').trim().replace(/[<>\n\r]/g,'').slice(0,60);return name||'TroopCloud member'}catch{return 'TroopCloud member'}}
 function emailPlainText(name,body,action=null){return 'Hello, '+name+',\n\n'+body+(action?.url?'\n\n'+action.label+': '+action.url:'')+'\n\nKind regards,\nThe TroopCloud team'}
-async function emailNow(env,userId,subject,body,to,preferredName='',action=null){const enabled=Boolean(to&&((env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL)||(env.RESEND_API_KEY&&env.RESEND_FROM)));const log=await env.DB.prepare("INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)").bind(userId,'email',subject,body,enabled?'sending':'queued').run();if(!enabled)return;const name=await emailRecipientName(env,userId,to,preferredName),textContent=emailPlainText(name,body,action),htmlContent=emailDesign(subject,body,name,action);if(env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL){const sent=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',headers:{'api-key':env.BREVO_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({sender:{email:env.BREVO_FROM_EMAIL,name:env.BREVO_FROM_NAME||'TroopCloud'},to:[{email:to}],subject,textContent,htmlContent})});await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(sent.ok?'sent':'failed',log.meta.last_row_id).run();if(!sent.ok)console.error('Brevo rejected notification',await sent.text());return}const sent=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:env.RESEND_FROM,to,subject,text:textContent,html:htmlContent})});await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(sent.ok?'sent':'failed',log.meta.last_row_id).run();if(!sent.ok)console.error('Resend rejected notification',await sent.text());}
+function redactNotificationLog(value){return String(value??'').replace(/\b\d{6}\b/g,'[redacted]')}
+async function emailNow(env,userId,subject,body,to,preferredName='',action=null){const enabled=Boolean(to&&((env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL)||(env.RESEND_API_KEY&&env.RESEND_FROM)));const log=await env.DB.prepare("INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)").bind(userId,'email',redactNotificationLog(subject),redactNotificationLog(body),enabled?'sending':'queued').run();if(!enabled)return;const name=await emailRecipientName(env,userId,to,preferredName),textContent=emailPlainText(name,body,action),htmlContent=emailDesign(subject,body,name,action);if(env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL){const sent=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',headers:{'api-key':env.BREVO_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({sender:{email:env.BREVO_FROM_EMAIL,name:env.BREVO_FROM_NAME||'TroopCloud'},to:[{email:to}],subject,textContent,htmlContent})});await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(sent.ok?'sent':'failed',log.meta.last_row_id).run();if(!sent.ok)console.error('Brevo rejected notification',await sent.text());return}const sent=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:env.RESEND_FROM,to,subject,text:textContent,html:htmlContent})});await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(sent.ok?'sent':'failed',log.meta.last_row_id).run();if(!sent.ok)console.error('Resend rejected notification',await sent.text());}
 function emailDesign(subject,body,name,action=null){const safe=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));const tone=/confirmed|approved|active|welcome/i.test(subject)?'✓':/cancelled|not selected/i.test(subject)?'!':'•',label=/shift|event|call time|reminder/i.test(subject)?'EVENT UPDATE':/tier|access|supervisor/i.test(subject)?'ACCOUNT UPDATE':'TROOPCLOUD',copy=safe(body).replace(/\n\n/g,'</p><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">').replace(/\n/g,'<br>'),button=action?.url?'<p style="margin:26px 0 0"><a href="'+safe(action.url)+'" style="display:inline-block;padding:14px 20px;border-radius:9px;background:#1766da;color:#fff;text-decoration:none;font-weight:700">'+safe(action.label||'Open TroopCloud')+'</a></p>':'';return '<!doctype html><html><body style="margin:0;padding:0;background:#f3f6fb;font-family:Arial,Helvetica,sans-serif;color:#102044"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f3f6fb"><tr><td align="center" style="padding:28px 12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border-radius:18px;overflow:hidden;box-shadow:0 8px 28px rgba(14,32,74,.10)"><tr><td style="padding:26px 34px;background:#071d49;color:#ffffff"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="font-size:25px;font-weight:700;letter-spacing:-.6px">troop<span style="color:#3c8cff">cloud</span></td><td align="right" style="font-size:11px;font-weight:700;letter-spacing:1.3px;color:#a9c9ff">'+label+'</td></tr></table></td></tr><tr><td style="padding:34px 34px 18px"><div style="width:34px;height:34px;line-height:34px;text-align:center;border-radius:50%;background:#e8f1ff;color:#1766da;font-size:20px;font-weight:700;margin-bottom:18px">'+tone+'</div><h1 style="margin:0 0 14px;font-size:25px;line-height:1.22;color:#102044;letter-spacing:-.5px">'+safe(subject)+'</h1><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">Hello, '+safe(name)+',</p><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">'+copy+'</p>'+button+'<p style="margin:24px 0 0;font-size:16px;line-height:1.65;color:#52627e">Kind regards,<br>The TroopCloud team</p></td></tr><tr><td style="padding:16px 34px 32px"><div style="height:1px;background:#e7ebf3;margin-bottom:18px"></div><p style="margin:0;font-size:12px;line-height:1.55;color:#7d899f">This is an automated TroopCloud notification. Sign in to your account for the latest staffing information.</p></td></tr><tr><td style="padding:16px 34px;background:#f8faff;font-size:12px;color:#7d899f">Better crews. Better events. &nbsp;·&nbsp; TroopCloud</td></tr></table></td></tr></table></body></html>'}
 function clean(u){return{id:Number(u.id),name:u.name,surname:u.surname,email:u.email,mobile:u.mobile,role:u.role,status:u.status,tier:Number(u.tier)}}
 function numberIn(path){const m=path.match(/\d+/);return m?Number(m[0]):0}
@@ -949,7 +974,28 @@ function base64(bytes){return btoa(String.fromCharCode(...new Uint8Array(bytes))
 
 export class EventChatRoom {
   constructor(state,env){this.state=state;this.env=env}
-  async fetch(request){const url=new URL(request.url);if(url.pathname==='/connect'){if(request.headers.get('Upgrade')!=='websocket')return new Response('Expected WebSocket',{status:426});const pair=new WebSocketPair(),client=pair[0],server=pair[1];this.state.acceptWebSocket(server);return new Response(null,{status:101,webSocket:client})}if(url.pathname==='/broadcast'&&request.method==='POST'){const payload=await request.text();for(const socket of this.state.getWebSockets()){try{socket.send(payload)}catch{}}return new Response('ok')}return new Response('Not found',{status:404})}
+  async fetch(request){
+    const url=new URL(request.url);
+    if(url.pathname==='/connect'){
+      if(request.headers.get('Upgrade')!=='websocket')return new Response('Expected WebSocket',{status:426});
+      const userId=Number(request.headers.get('X-Chat-User-ID'));
+      if(!Number.isInteger(userId)||userId<1)return new Response('Invalid chat user',{status:400});
+      const pair=new WebSocketPair(),client=pair[0],server=pair[1];
+      this.state.acceptWebSocket(server,['user:'+userId]);
+      return new Response(null,{status:101,webSocket:client});
+    }
+    if(url.pathname==='/connected'&&request.method==='POST'){
+      const body=await request.json().catch(()=>({})),ids=[...new Set((Array.isArray(body.userIds)?body.userIds:[]).map(Number).filter(id=>Number.isInteger(id)&&id>0))].slice(0,100);
+      const connected=ids.filter(id=>this.state.getWebSockets('user:'+id).length>0);
+      return Response.json({connected});
+    }
+    if(url.pathname==='/broadcast'&&request.method==='POST'){
+      const payload=await request.text();
+      for(const socket of this.state.getWebSockets()){try{socket.send(payload)}catch{}}
+      return new Response('ok');
+    }
+    return new Response('Not found',{status:404});
+  }
   webSocketClose(socket){try{socket.close(1000,'Closed')}catch{}}
   webSocketError(socket){try{socket.close(1011,'Error')}catch{}}
 }

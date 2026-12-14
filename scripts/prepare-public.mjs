@@ -1,5 +1,6 @@
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { RELEASE_ID, RELEASE_TOKEN } from '../release.mjs';
 
 const root = process.cwd();
 const publicDir = join(root, 'public');
@@ -13,7 +14,7 @@ const staticFiles = [
   'troopcloud-event-day.css', 'troopcloud-event-day.js',
   'troopcloud-supervisor-polish.css', 'troopcloud-supervisor-polish.js',
   'troopcloud-recording-polish.css', 'troopcloud-recording-polish.js',
-  'troopcloud-manage-workspace.css', 'troopcloud-manage-workspace.js', 'troopcloud-theme.css',
+  'troopcloud-manage-workspace.css', 'troopcloud-manage-workspace.js', 'troopcloud-theme.css', 'troopcloud-release.css',
   'troopcloud-logo.webp', 'troopcloud-logo-transparent.png', '_headers'
 ];
 const staticDirectories = ['icons'];
@@ -26,4 +27,10 @@ for (const file of staticFiles) {
 for (const directory of staticDirectories) {
   cpSync(join(root, directory), join(publicDir, directory), { recursive: true });
 }
-console.log('Prepared TroopCloud public assets.');
+for (const file of ['index.html', 'app.js', 'sw.js']) {
+  const path = join(publicDir, file);
+  const source = readFileSync(path, 'utf8');
+  if (!source.includes(RELEASE_TOKEN)) throw new Error(file+' is missing the release token');
+  writeFileSync(path, source.split(RELEASE_TOKEN).join(RELEASE_ID));
+}
+console.log('Prepared TroopCloud public assets for release '+RELEASE_ID+'.');

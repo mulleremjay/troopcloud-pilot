@@ -30,3 +30,84 @@
 :root[data-theme="light"] .notice{background:linear-gradient(120deg,#edf7ff,#f9fdff)!important;color:#0b3556!important;border-color:#a9cde8!important;box-shadow:0 14px 36px rgba(22,70,108,.16)!important}
 :root[data-theme="light"] .notice:not(.show){background:transparent!important;box-shadow:none!important}:root[data-theme="light"] .notification-item{border-color:#cbdbe9!important}
 :root[data-theme="light"] .notification-item b,:root[data-theme="light"] .notification-item p{color:var(--text)!important}
+
+/* Light-mode refinement: visual-only selectors, deliberately no layout or interaction overrides. */
+:root[data-theme="light"]{
+  --tc-light-ink:#102d49;
+  --tc-light-muted:#58728b;
+  --tc-light-line:#c7d8e8;
+  --tc-light-soft:#eef5fb;
+  --tc-light-blue:#176de8;
+  --tc-light-teal:#087b6b;
+}
+:root[data-theme="light"] :is(.auth-card,.panel,.event,.form-section,.profile-strip,.event-detail,.event-detail-block,.event-notes,.event-roles,.about-grid article,.manage-staff-card,.manage-profile-section,.tc-today-card,.tc-schedule-row){
+  background:#fff!important;
+  border-color:var(--tc-light-line)!important;
+  box-shadow:0 10px 24px rgba(30,67,105,.08)!important;
+}
+:root[data-theme="light"] :is(.tabs button,.theme-option){
+  background:var(--tc-light-soft)!important;
+  border-color:#b9cee1!important;
+  color:#48657e!important;
+  box-shadow:none!important;
+}
+:root[data-theme="light"] :is(.tabs button.active,.theme-option.selected){
+  background:linear-gradient(135deg,#176de8,#3b8cf1)!important;
+  border-color:#176de8!important;
+  color:#fff!important;
+  box-shadow:0 7px 15px rgba(23,109,232,.22)!important;
+}
+:root[data-theme="light"] :is(.action,.chat-send){
+  background:linear-gradient(135deg,#087b6b,#119380)!important;
+  border-color:#087b6b!important;
+  color:#fff!important;
+  box-shadow:0 6px 14px rgba(8,123,107,.16)!important;
+}
+:root[data-theme="light"] :is(.action.outline,.outline,.back,.badge,.install-mini,.file-action span){
+  background:#fff!important;
+  border-color:#a9c3d8!important;
+  color:#165f8c!important;
+  box-shadow:0 3px 9px rgba(28,73,111,.06)!important;
+}
+:root[data-theme="light"] :is(.action.outline,.outline,.back,.badge,.install-mini,.file-action span):hover{
+  background:#edf6fe!important;
+  border-color:#6c9fca!important;
+}
+:root[data-theme="light"] :is(.role,.bubble,.pending,.staff-row,.notification-item,.manage-approval,.manage-profile-shift){
+  background:#f2f7fc!important;
+  border-color:#d0dfec!important;
+  color:var(--tc-light-ink)!important;
+}
+:root[data-theme="light"] .bottom{
+  background:rgba(250,253,255,.97)!important;
+  border-color:var(--tc-light-line)!important;
+  box-shadow:0 -8px 22px rgba(27,67,103,.10)!important;
+}
+:root[data-theme="light"] .bottom button{
+  color:#627b93!important;
+  background:transparent!important;
+  border-color:transparent!important;
+  box-shadow:none!important;
+}
+:root[data-theme="light"] .bottom button.active{
+  color:var(--tc-light-teal)!important;
+  background:#e1f3ee!important;
+  border-color:#b8ded6!important;
+}
+:root[data-theme="light"] .bottom button :is(.nav-icon,.nav-cloud,svg,path){
+  color:currentColor!important;
+  stroke:currentColor!important;
+}
+:root[data-theme="light"] :is(.tc-dialog,.chat-header,.chat-feed,.chat-compose,.event-chat,.profile-photo-menu,.profile-photo-viewer,.chat-image-viewer){
+  background:#f8fbff!important;
+  border-color:var(--tc-light-line)!important;
+  color:var(--tc-light-ink)!important;
+}
+:root[data-theme="light"] .chat-bubble{background:#e7f1fb!important;color:#173954!important;border-color:#c8dbea!important}
+:root[data-theme="light"] .chat-bubble.mine{background:#dcf2eb!important;color:#124239!important;border-color:#b9dfd5!important}
+:root[data-theme="light"] :is(.profile-photo-tools svg,.profile-photo-tools svg path,.chat-photo-button svg,.nav-icon svg){
+  color:#17618d!important;
+  stroke:currentColor!important;
+}
+:root[data-theme="light"] .privacy-link{font-size:12px!important;color:#17618d!important}
+:root[data-theme="light"] .brand-footer{border-color:var(--tc-light-line)!important}

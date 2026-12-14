@@ -1,0 +1,421 @@
+/*
+ * Mobile card refinement
+ * A final, mobile-only layout layer. Desktop keeps its established presentation.
+ */
+@media (max-width:680px){
+  .pilot-app,
+  .pilot-app > *,
+  .section,
+  .form-page,
+  .event-detail,
+  .manage-workspace,
+  .notification-page,
+  .profile-page,
+  .supervisor-profile-dashboard{
+    min-width:0;
+  }
+
+  :is(
+    .auth-card,
+    .panel,
+    .event,
+    .form-section,
+    .profile-strip,
+    .completion-card,
+    .notification-item,
+    .event-detail-block,
+    .event-notes,
+    .event-roles,
+    .manage-block,
+    .manage-approval,
+    .manage-event-card,
+    .manage-staff-card,
+    .manage-profile-section,
+    .manage-profile-metrics > div,
+    .manage-profile-shift,
+    .my-shift-card,
+    .tc-shift-card,
+    .shift-card,
+    .calendar-shift,
+    .today-card,
+    .tc-today-card,
+    .tc-schedule-row,
+    .about-grid article,
+    .about-build,
+    .about-howto,
+    .about-steps li,
+    .privacy-document,
+    .privacy-copy article,
+    .privacy-summary,
+    .privacy-contact,
+    .register-privacy,
+    .privacy-consent-action
+  ){
+    box-sizing:border-box;
+    min-width:0;
+    max-width:100%;
+  }
+
+  :is(
+    .event:not(.event-upcoming),
+    .form-section,
+    .notification-item,
+    .completion-card,
+    .event-detail-block,
+    .event-notes,
+    .event-roles,
+    .manage-event-card,
+    .manage-staff-card,
+    .manage-profile-shift,
+    .my-shift-card,
+    .tc-shift-card,
+    .shift-card,
+    .calendar-shift,
+    .today-card,
+    .tc-today-card,
+    .tc-schedule-row
+  ){
+    padding:16px;
+  }
+
+  :is(
+    .event,
+    .event-summary,
+    .event-detail-hero,
+    .event-detail-block,
+    .event-notes,
+    .event-roles,
+    .form-section,
+    .profile-strip,
+    .notification-item,
+    .manage-block,
+    .manage-approval,
+    .manage-event-card,
+    .manage-staff-card,
+    .manage-profile-section,
+    .manage-profile-shift,
+    .my-shift-card,
+    .tc-shift-card,
+    .shift-card,
+    .calendar-shift,
+    .today-card,
+    .tc-today-card,
+    .tc-schedule-row,
+    .about-grid article,
+    .about-build,
+    .about-howto,
+    .about-steps li,
+    .privacy-document,
+    .privacy-copy article,
+    .privacy-summary,
+    .privacy-contact
+  ) :is(h1,h2,h3,p,b,strong,small,span){
+    min-width:0;
+    overflow-wrap:anywhere;
+  }
+
+  :is(
+    .event-summary,
+    .event-detail-hero,
+    .event-detail-block,
+    .notification-item,
+    .profile-strip,
+    .manage-event-card header,
+    .manage-staff-card,
+    .manage-profile-head,
+    .manage-profile-shift,
+    .my-shift-card header,
+    .tc-shift-card header,
+    .shift-card,
+    .calendar-shift,
+    .today-card-head,
+    .tc-schedule-row
+  ) > *{
+    min-width:0;
+  }
+
+  .event-summary{
+    align-items:flex-start!important;
+  }
+
+  .event-summary-copy b,
+  .event-info p,
+  .manage-staff-main :is(b,span,small),
+  .manage-profile-head p,
+  .manage-profile-shift :is(b,span,small),
+  .manage-approval span{
+    overflow:visible!important;
+    overflow-wrap:anywhere;
+    text-overflow:clip!important;
+    white-space:normal!important;
+  }
+
+  .event-summary-copy b{
+    line-height:1.25!important;
+  }
+
+  .event-detail-hero{
+    align-items:flex-start;
+    gap:12px;
+  }
+
+  .event-detail-hero > div,
+  .event-detail-block > div{
+    min-width:0;
+  }
+
+  .event-upcoming .role{
+    display:grid!important;
+    grid-template-columns:minmax(0,1fr) auto;
+    align-items:start;
+    gap:12px!important;
+    padding:12px!important;
+  }
+
+  .event-upcoming .role > span{
+    min-width:0;
+  }
+
+  .event-upcoming .role .action{
+    align-self:center;
+    margin:0!important;
+    min-height:40px!important;
+  }
+
+  .profile-strip{
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;
+    gap:8px!important;
+    padding:16px!important;
+  }
+
+  .profile-strip > div{
+    grid-column:1 / -1;
+  }
+
+  .profile-strip .action{
+    width:100%!important;
+    min-width:0!important;
+    min-height:42px!important;
+    padding:10px 9px!important;
+    white-space:normal!important;
+    line-height:1.2;
+    text-align:center;
+  }
+
+  .manage-event-card header,
+  .my-shift-card header,
+  .tc-shift-card header{
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    align-items:start;
+    gap:10px;
+  }
+
+  .manage-event-card header > div,
+  .my-shift-card header > div,
+  .tc-shift-card header > div{
+    min-width:0;
+  }
+
+  .manage-event-status,
+  .my-shift-status,
+  .tc-shift-status{
+    max-width:min(42vw,120px);
+    margin:0!important;
+    padding:6px 8px;
+    text-align:center;
+    white-space:normal;
+    line-height:1.15;
+  }
+
+  .manage-event-roles{
+    margin:13px 0;
+  }
+
+  .manage-event-roles span{
+    max-width:100%;
+    overflow-wrap:anywhere;
+  }
+
+  .manage-staff-card{
+    grid-template-columns:minmax(0,1fr)!important;
+    gap:12px!important;
+  }
+
+  .manage-staff-meta{
+    justify-content:start;
+    min-width:0;
+    text-align:left;
+  }
+
+  .manage-staff-open{
+    min-width:0;
+    white-space:normal;
+  }
+
+  .manage-profile-shift,
+  .manage-approval{
+    gap:10px;
+  }
+
+  .profile-performance .profile-section-head h2{
+    white-space:normal;
+  }
+
+  .profile-performance .stats-grid small{
+    overflow:visible;
+    text-overflow:clip;
+    white-space:normal;
+    font-size:10px;
+    line-height:1.2;
+  }
+
+  .quick-stats{
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    gap:8px;
+  }
+
+  .quick-stats article{
+    min-width:0;
+    padding:12px;
+  }
+
+  :is(
+    .event-detail-actions,
+    .manage-event-actions,
+    .manage-staff-actions,
+    .profile-action-row,
+    .staff-actions,
+    .tc-shift-actions,
+    .tc-shift-tools,
+    .tc-today-actions,
+    .schedule-actions,
+    .today-actions,
+    .headcount-actions
+  ){
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    align-items:stretch;
+    width:100%;
+    gap:8px;
+  }
+
+  :is(
+    .event-detail-actions,
+    .manage-event-actions,
+    .manage-staff-actions,
+    .profile-action-row,
+    .staff-actions,
+    .tc-shift-actions,
+    .tc-shift-tools,
+    .tc-today-actions,
+    .schedule-actions,
+    .today-actions,
+    .headcount-actions
+  ) > .action{
+    width:100%!important;
+    min-width:0!important;
+    min-height:42px!important;
+    margin:0!important;
+    padding:10px 12px!important;
+    white-space:normal!important;
+    line-height:1.2;
+    text-align:center;
+  }
+
+  .my-shift-footer{
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    align-items:start;
+    gap:10px;
+  }
+
+  .my-shift-footer .action{
+    width:100%;
+    min-height:42px;
+    margin:0!important;
+    white-space:normal;
+  }
+
+  .section > .event-admin > .event-admin{
+    display:grid!important;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    width:100%;
+    gap:8px;
+  }
+
+  .section > .event-admin > .event-admin .action{
+    grid-column:auto!important;
+    width:100%;
+    min-width:0;
+    min-height:42px;
+    padding:10px 9px!important;
+    white-space:normal;
+    line-height:1.2;
+  }
+
+  :is(.tabs,.manage-tabs,.event-tabs){
+    display:flex!important;
+    width:100%;
+    min-width:0;
+    gap:6px!important;
+    overflow-x:auto;
+    overflow-y:hidden;
+    overscroll-behavior-inline:contain;
+    padding:5px!important;
+    scroll-snap-type:x proximity;
+    scrollbar-width:none;
+    -webkit-overflow-scrolling:touch;
+  }
+
+  :is(.tabs,.manage-tabs,.event-tabs)::-webkit-scrollbar{
+    display:none;
+  }
+
+  :is(.tabs button,.manage-tabs button,.event-tabs button){
+    flex:1 0 116px!important;
+    min-width:116px!important;
+    min-height:44px!important;
+    padding:8px 10px!important;
+    scroll-snap-align:start;
+    text-align:center;
+    text-wrap:balance;
+    white-space:normal!important;
+    line-height:1.15;
+  }
+}
+
+@media (max-width:420px){
+  .event-detail-hero{
+    flex-direction:column;
+  }
+
+  .event-upcoming .role{
+    grid-template-columns:minmax(0,1fr);
+  }
+
+  .event-upcoming .role .action{
+    width:100%;
+  }
+
+  .profile-performance .stats-grid{
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+
+  :is(
+    .event-detail-actions,
+    .manage-event-actions,
+    .manage-staff-actions,
+    .profile-action-row,
+    .staff-actions,
+    .tc-shift-actions,
+    .tc-shift-tools,
+    .tc-today-actions,
+    .schedule-actions,
+    .today-actions,
+    .headcount-actions,
+    .section > .event-admin > .event-admin
+  ){
+    grid-template-columns:minmax(0,1fr);
+  }
+}

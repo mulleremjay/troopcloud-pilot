@@ -1,5 +1,12 @@
 const root=document.querySelector('#app');let state={user:null,events:[],view:'home'},noticeTimer,pwaPrompt;
 const offlineShiftKey='troopcloud_offline_shift_brief';
+const themeStorageKey='troopcloud_theme';
+const themePreference=()=>{try{const saved=localStorage.getItem(themeStorageKey);return ['dark','light','system'].includes(saved)?saved:'dark'}catch{return 'dark'}};
+const applyTheme=(preference=themePreference())=>{const resolved=preference==='system'?(window.matchMedia?.('(prefers-color-scheme: light)').matches?'light':'dark'):preference;document.documentElement.dataset.theme=resolved;document.documentElement.dataset.themePreference=preference;document.querySelector('meta[name="theme-color"]')?.setAttribute('content',resolved==='light'?'#f3f8ff':'#071d49');return resolved};
+const setThemePreference=preference=>{if(!['dark','light','system'].includes(preference))return;try{localStorage.setItem(themeStorageKey,preference)}catch{};applyTheme(preference)};
+applyTheme();
+window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change',()=>{if(themePreference()==='system')applyTheme('system')});
+
 const saveOfflineShifts=shifts=>{try{localStorage.setItem(offlineShiftKey,JSON.stringify({user:state.user,updatedAt:new Date().toISOString(),shifts:(shifts||[]).filter(s=>s.status==='open'||s.assignment_status==='confirmed').map(s=>({title:s.title,venue:s.venue,starts_at:s.starts_at,role_title:s.role_title,status:s.status,assignment_status:s.assignment_status,supervisor_name:s.supervisor_name,supervisor_surname:s.supervisor_surname,supervisor_email:s.supervisor_email}))}))}catch{}};
 const readOfflineShifts=()=>{try{return JSON.parse(localStorage.getItem(offlineShiftKey)||'null')}catch{return null}};
 const clearOfflineShifts=()=>{try{localStorage.removeItem(offlineShiftKey)}catch{}};

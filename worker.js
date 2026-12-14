@@ -341,8 +341,12 @@ async function pushEventChatAudience(env,eventId,title,body,url='/',excludeUserI
   return defer(pushMany(env,[...recipients],title,body,url));
 }
 async function pushEligibleStaff(env,eventId,title,body){
-  const staff=await env.DB.prepare("SELECT DISTINCT u.id FROM users u WHERE u.role='staff' AND u.status='active' AND EXISTS (SELECT 1 FROM event_roles r WHERE r.event_id=? AND u.tier>=r.tier)").bind(eventId).all();
-  return defer(pushMany(env,staff.results.map(u=>u.id),title,body,'/'));
+  await ensureOperationsSchema(env);
+  const event=await env.DB.prepare('SELECT city,starts_at FROM events WHERE id=?').bind(eventId).first();
+  if(!event)return;
+  const weekday=eventWeekday(event.starts_at);
+  const staff=await env.DB.prepare("SELECT DISTINCT u.id FROM users u JOIN events e ON e.id=? WHERE u.role='staff' AND u.status='active' AND EXISTS (SELECT 1 FROM event_roles r WHERE r.event_id=? AND u.tier>=r.tier) AND (trim(COALESCE(e.city,''))='' OR lower(trim(COALESCE(u.region,'')))=lower(trim(e.city))) AND NOT EXISTS (SELECT 1 FROM staff_availability a WHERE a.user_id=u.id AND a.day_of_week=? AND a.available=0)").bind(eventId,eventId,weekday).all();
+  return defer(pushMany(env,staff.results.map(user=>user.id),title,body,'/'));
 }
 
 // Schema setup now runs once per isolate (previously ~10 statements on almost every request).

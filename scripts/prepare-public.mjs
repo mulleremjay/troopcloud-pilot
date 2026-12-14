@@ -14,7 +14,6 @@ const staticFiles = [
   'troopcloud-supervisor-polish.css', 'troopcloud-supervisor-polish.js',
   'troopcloud-recording-polish.css', 'troopcloud-recording-polish.js',
   'troopcloud-manage-workspace.css', 'troopcloud-manage-workspace.js', 'troopcloud-theme.css',
-  'troopcloud-release-polish.css', 'troopcloud-release-polish.js',
   'troopcloud-logo.webp', 'troopcloud-logo-transparent.png', '_headers'
 ];
 const staticDirectories = ['icons'];

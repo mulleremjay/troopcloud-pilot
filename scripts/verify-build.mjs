@@ -61,6 +61,9 @@ if(!manageWorkspace.includes('supervisor-profile-dashboard')||!manageWorkspace.i
 if(!app.includes('Emjay Muller leads the UI/UX and coding prompts')||!app.includes('protected through Cloudflare')||!app.includes('HOW TO USE TROOPCLOUD'))fail('About content is incomplete');
 if(!app.includes('my-shifts-page')||!app.includes('my-shift-card'))fail('base My shifts workspace is incomplete');
 if(!existsSync(join(publicDir,'troopcloud-release.css')))fail('release visual baseline was not prepared');
+if(!existsSync(join(publicDir,'troopcloud-mobile-card-refinement.css')))fail('mobile card refinement was not prepared');
+const mobileCards=read(join(publicDir,'troopcloud-mobile-card-refinement.css'));
+for(const selector of ['@media (max-width:680px)','.event-summary-copy b','.manage-staff-main','.profile-performance .stats-grid','.tabs,.manage-tabs,.event-tabs'])if(!mobileCards.includes(selector))fail('mobile card refinement is missing '+selector);
 const lightMode=read(join(publicDir,'troopcloud-light-mode.css'));
 const lightTheme=read(join(publicDir,'troopcloud-theme.css'))+read(join(publicDir,'troopcloud-release.css'));
 if(!registration.includes('manage-workspace tc-my-shifts')||!lightMode.includes('.tc-shift-eyebrow'))fail('active My shifts light workspace is incomplete');

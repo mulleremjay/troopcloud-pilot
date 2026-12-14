@@ -35,7 +35,16 @@
 :root[data-theme="light"] :is(.manage-staff-tools input,.manage-staff-tools select,.manage-profile-controls select,.event-filter select){
   background:#fff!important;color:#102d4a!important;border-color:#a9c4df!important;color-scheme:light!important;
 }
-:root[data-theme="light"] .event-filter select{background-image:linear-gradient(45deg,transparent 50%,#176de8 50%),linear-gradient(135deg,#176de8 50%,transparent 50%)!important}
+/* Match dark mode's control geometry with a light-mode blue chevron. */
+:root[data-theme="light"] .event-filter select{
+  appearance:none!important;
+  -webkit-appearance:none!important;
+  background-color:#fff!important;
+  background-image:linear-gradient(45deg,transparent 50%,#176de8 50%),linear-gradient(135deg,#176de8 50%,transparent 50%)!important;
+  background-position:calc(100% - 18px) 50%,calc(100% - 13px) 50%!important;
+  background-size:6px 6px,6px 6px!important;
+  background-repeat:no-repeat!important;
+}
 :root[data-theme="light"] .manage-profile-avatar{background:linear-gradient(145deg,#176de8,#69a9ff)!important;border-color:#9bc5ee!important;color:#fff!important}
 
 /* Shift, role and chat surfaces that otherwise retain dark component backgrounds. */

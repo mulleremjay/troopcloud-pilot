@@ -1,6 +1,16 @@
 /* Event experience upgrade: location, brief, imagery, filtering and profile controls. */
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const eventArt=e=>e.hasImage?'<img class="event-art" src="/api/events/'+e.id+'/image" alt="">':'<div class="event-art event-art-default" aria-hidden="true">✦</div>';
+function eventArt(event){
+  const id=Number(event.id);
+  if(event.hasImage&&Number.isSafeInteger(id)&&id>0){
+    return '<img class="event-art" src="/api/events/'+id+'/image" alt="" loading="lazy" decoding="async">';
+  }
+  return '<span class="event-art event-art-default" aria-hidden="true">✦</span>';
+}
+
+function eventCardHeading(event,metadata){
+  return '<div class="event-card-heading">'+eventArt(event)+'<div class="event-card-copy">'+metadata+'</div></div>';
+}
 const supervisorPhone=value=>{const digits=String(value||'').replace(/\D/g,'');return digits.startsWith('0')?'27'+digits.slice(1):digits.startsWith('27')?digits:''};
 function eventCard(e){const date=new Date(e.startsAt),roles=e.roles.map(r=>{
   const assignmentStatus=e.myStatus&&!e.canRejoin?e.myStatus:null;
@@ -12,7 +22,7 @@ function eventCard(e){const date=new Date(e.startsAt),roles=e.roles.map(r=>{
   const details='<strong>'+esc(r.title)+' · '+esc(tierLabel(r.tier))+'</strong><small>'+
     Math.max(0,r.capacity-r.assigned)+' of '+r.capacity+' places open</small>';
   return '<div class="role"><span>'+details+(needsTier?action:'')+'</span>'+(needsTier?'':action)+'</div>';
-}).join(''),peerChat='<button class="peer-chat" data-group="'+e.id+'" aria-label="Chat with peers for '+esc(e.title)+'"><span class="peer-chat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-9.8 7.1L5 20l1.5-4.1A7.5 7.5 0 1 1 20 11.5Z"/><path d="M9 11.5h.01M12 11.5h.01M15 11.5h.01"/></svg></span><span><b>Chat with peers</b><small>Event crew group</small></span><i>›</i></button>';return '<article class="event event-upcoming"><button class="event-summary" data-event-details="'+e.id+'">'+eventArt(e)+'<span class="event-summary-copy"><b>'+esc(e.title)+'</b><small>'+date.toLocaleString('en-ZA',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+'</small><small>⌖ '+esc(e.city||e.venue)+'</small></span><i>›</i></button><div class="roles">'+roles+'</div>'+(e.myStatus==='confirmed'?peerChat:'')+'</article>'}
+}).join(''),peerChat='<button class="peer-chat" data-group="'+e.id+'" aria-label="Chat with peers for '+esc(e.title)+'"><span class="peer-chat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-9.8 7.1L5 20l1.5-4.1A7.5 7.5 0 1 1 20 11.5Z"/><path d="M9 11.5h.01M12 11.5h.01M15 11.5h.01"/></svg></span><span><b>Chat with peers</b><small>Event crew group</small></span><i>›</i></button>';return '<article class="event event-upcoming"><button class="event-summary event-card-heading" data-event-details="'+e.id+'">'+eventArt(e)+'<span class="event-summary-copy"><b class="event-card-title">'+esc(e.title)+'</b><small>'+date.toLocaleString('en-ZA',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+'</small><small>⌖ '+esc(e.city||e.venue)+'</small></span><i>›</i></button><div class="roles">'+roles+'</div>'+(e.myStatus==='confirmed'?peerChat:'')+'</article>'}
 function bindEventRoleActions(scope){
   scope.querySelectorAll('[data-join]').forEach(button=>button.onclick=()=>join(button.dataset.event,button.dataset.join));
   scope.querySelectorAll('[data-role-tier-info]').forEach(button=>button.onclick=()=>{
@@ -205,7 +215,7 @@ async function myShifts(){
       const crewAction=status.group==='completed'&&crewPeers>0?(crewComplete?'<button class="action outline tc-rating-complete" disabled>Crew feedback complete</button>':'<button class="action outline" data-rate="'+shift.event_id+'" data-supervisor-rating-available="'+String(canRateSupervisor)+'">Rate crew</button>'):'';
       const supervisorAction=canRateSupervisor?(supervisorComplete?'<button class="action outline tc-rating-complete" disabled>Leadership rating complete</button>':'<button class="action outline" data-supervisor-feedback="'+shift.event_id+'">Rate leadership</button>'):missingSupervisor?'<span class="tc-rating-unavailable">No supervisor assigned</span>':'';
       const action=status.group==='completed'?crewAction+supervisorAction:canCancel?'<button class="action outline" data-cancel="'+shift.event_id+'">Cancel</button>':'';
-      return '<article class="manage-event-card tc-shift-card tc-shift-'+status.tone+'"><header><div class="tc-shift-copy"><span class="eyebrow tc-shift-eyebrow">'+esc(shift.role_title||'Event crew')+'</span><h3>'+esc(shift.title)+'</h3><p>'+formatWhen(shift.starts_at)+'</p></div><span class="manage-event-status tc-shift-status '+status.tone+'">'+status.label+'</span></header><div class="tc-shift-actions">'+action+'</div></article>';
+      return '<article class="manage-event-card tc-shift-card tc-shift-'+status.tone+'"><header class="event-card-header">'+eventCardHeading({id:shift.event_id,hasImage:shift.hasImage},'<div class="tc-shift-copy"><span class="eyebrow tc-shift-eyebrow">'+esc(shift.role_title||'Event crew')+'</span><h3 class="event-card-title">'+esc(shift.title)+'</h3><p>'+formatWhen(shift.starts_at)+'</p></div>')+'<span class="manage-event-status tc-shift-status '+status.tone+'">'+status.label+'</span></header><div class="tc-shift-actions">'+action+'</div></article>';
     };
     const groups=[
       {name:'Active shifts',copy:'Your upcoming and awaiting-approval work.',key:'active'},

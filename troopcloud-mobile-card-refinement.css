@@ -419,3 +419,64 @@
     grid-template-columns:minmax(0,1fr);
   }
 }
+
+/* Keep event thumbnails and titles consistent across card views. */
+.event-card-heading{
+  --event-card-photo-size:clamp(64px,16vw,76px);
+  display:flex;
+  align-items:center;
+  gap:12px;
+  min-width:0;
+}
+
+.event-card-heading > .event-art{
+  width:var(--event-card-photo-size)!important;
+  height:var(--event-card-photo-size)!important;
+  flex:0 0 var(--event-card-photo-size)!important;
+}
+
+.event-card-copy{
+  flex:1;
+  min-width:0;
+}
+
+.event-card-heading .event-card-title{
+  display:block;
+  font-size:clamp(19px,4.6vw,22px)!important;
+  line-height:1.2!important;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+
+.tc-today-card .event-card-title{
+  font-size:clamp(24px,5vw,28px)!important;
+}
+
+.manage-event-card > .event-card-header,
+.tc-schedule-row.event-schedule-card{
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+}
+
+.event-detail-hero .event-art{
+  width:100px;
+  height:100px;
+  flex:0 0 100px;
+}
+
+.event-detail-hero h2{font-size:36px}
+
+@media (min-width:900px){
+  .event-card-heading{--event-card-photo-size:96px}
+}
+
+@media (max-width:680px){
+  .tc-schedule-row.event-schedule-card{grid-template-columns:minmax(0,1fr)}
+  .event-detail-hero .event-art{width:84px;height:84px;flex-basis:84px}
+  .event-detail-hero h2{font-size:31px}
+}
+
+@media (max-width:540px){
+  .manage-event-card > .event-card-header{grid-template-columns:minmax(0,1fr)}
+  .event-card-header > .manage-event-status{justify-self:start}
+}

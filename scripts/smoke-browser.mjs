@@ -367,6 +367,25 @@ try{
   await tierDialog.getByText(/Handles escalations and complex issues/).waitFor();
   await tierDialog.getByRole('button',{name:'Close',exact:true}).click();
   await staffPage.getByRole('button',{name:'View profile',exact:true}).click();
+  const ratingCards=staffPage.locator('.profile-performance .stats-grid > div');
+  const colours=()=>ratingCards.evaluateAll(cards=>cards.map(card=>({
+    label:card.querySelector('small').textContent,
+    background:getComputedStyle(card).backgroundColor,
+    score:getComputedStyle(card.querySelector('b')).color,
+    labelColour:getComputedStyle(card.querySelector('small')).color
+  })));
+  const darkMode=staffPage.getByRole('button',{name:'Dark',exact:true});
+  await darkMode.click();
+  const darkRatings=await colours();
+  await staffPage.getByRole('button',{name:'Light',exact:true}).click();
+  const lightRatings=await colours();
+  assert.deepEqual(lightRatings,['Attendance','Readiness','Service','Recognition'].map(label=>({
+    label,background:'rgb(246, 250, 255)',score:'rgb(16, 45, 74)',labelColour:'rgb(85, 113, 139)'
+  })));
+  assert.ok(darkRatings.every((card,index)=>card.background!==lightRatings[index].background));
+  await darkMode.click();
+  assert.deepEqual(await colours(),darkRatings);
+
   await staffPage.getByRole('heading',{name:'Your tier: Tier 1 · Runner / Clearing Agent',exact:true}).waitFor();
   const tierGuide=staffPage.locator('.form-section').filter({has:staffPage.getByRole('heading',{name:'How tiers work',exact:true})});
   assert.equal(await tierGuide.locator('li').count(),4);

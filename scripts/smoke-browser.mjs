@@ -146,6 +146,7 @@ async function assertEventCard(page,selector,eventId,title,minSize){
 try{
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage();
+  await page.clock.install();
   await page.addInitScript(()=>Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:()=>Promise.resolve({})}}));
   page.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
   await page.goto(origin+'/index.html',{waitUntil:'networkidle'});
@@ -200,6 +201,47 @@ try{
   await page.locator('.tc-my-shifts .tc-shift-card').first().waitFor();
   assert.match(await page.locator('.tc-my-shifts').textContent()||'',/Refined active shift/);
   await assertEventCard(page,'.tc-my-shifts .tc-shift-card',1,shifts[0].title,96);
+  const activeShift=page.locator('.tc-shift-group-active .tc-shift-card');
+  const image=await activeShift.locator('img.event-art').elementHandle();
+  const shiftTools=await page.locator('#tcShiftTools').elementHandle();
+  const startsAt=new Date(Date.now()+7*86400000).toISOString();
+  let nextShifts=shifts,shiftPolls=0,imageRequests=0;
+  await page.route('**/api/my-shifts',route=>{
+    shiftPolls++;
+    return route.fulfill({json:{shifts:nextShifts}});
+  });
+  page.on('request',request=>{if(new URL(request.url()).pathname==='/api/events/1/image')imageRequests++});
+  await page.clock.fastForward(20000);
+  assert.equal(shiftPolls,0,'My shifts skips the 20-second polling cycle');
+
+  const shiftResponse=()=>page.waitForResponse(response=>new URL(response.url()).pathname==='/api/my-shifts');
+  const unchanged=shiftResponse();
+  await page.clock.fastForward(60000);
+  await (await unchanged).finished();
+
+  nextShifts=[{...shifts[0],starts_at:startsAt,assignment_status:'requested'},shifts[1]];
+  const updated=shiftResponse();
+  await page.clock.fastForward(60000);
+  await updated;
+  await activeShift.getByText('Awaiting approval',{exact:true}).waitFor();
+
+  for(const width of [1280,360]){
+    await page.setViewportSize({width,height:900});
+    const layout=await activeShift.evaluate(card=>({
+      image:card.querySelector('img').getBoundingClientRect().left,
+      badge:card.querySelector('.tc-shift-status').getBoundingClientRect().left,
+      cancel:card.querySelector('[data-cancel]').getBoundingClientRect().left,
+      align:getComputedStyle(card.querySelector('.event-card-title')).textAlign
+    }));
+    assert.equal(layout.align,'left');
+    assert.ok(Math.abs(layout.badge-layout.image)<1 && Math.abs(layout.cancel-layout.image)<1,
+      'the picture, status and action should share the left edge at '+width+'px');
+  }
+  await page.setViewportSize({width:1280,height:900});
+  assert.ok(await image.evaluate(node=>node.isConnected),'background updates keep the existing image');
+  assert.ok(await shiftTools.evaluate(node=>node.isConnected),'background updates keep the My shifts toolbar');
+  assert.equal(imageRequests,0,'unchanged photos are not fetched again');
+  await page.unroute('**/api/my-shifts');
   await page.locator('[data-rate="2"]').click();
   await page.locator('#back').waitFor();
   await page.locator('#back').click();

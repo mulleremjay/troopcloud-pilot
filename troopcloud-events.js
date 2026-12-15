@@ -70,9 +70,8 @@ function supervisorFeedbackForm(eventId){shell('<button class="back" id="back">�
 function canLiveSync(){const active=document.activeElement;const editing=active&&(/^(INPUT|TEXTAREA|SELECT)$/i.test(active.tagName)||active.isContentEditable);return Boolean(state.user&&navigator.onLine&&!document.hidden&&!editing&&!document.querySelector('form,#eventForm,#editInfo,#profileForm,#ratingForm,#supervisorFeedbackForm,#messageForm,.event-detail,.event-chat'))}
 function restoreLiveScroll(y){const restore=()=>{window.scrollTo(0,y);document.documentElement.scrollTop=y;document.body.scrollTop=y};requestAnimationFrame(restore);setTimeout(restore,120);setTimeout(restore,280);setTimeout(restore,520)}
 function patchUpcomingEvents(events){state.events=events;const list=document.querySelector('.event-list');if(!list)return;const city=sessionStorage.getItem('tc-event-city')||'';list.innerHTML=events.filter(event=>event.status!=='completed'&&event.status!=='cancelled'&&(!city||event.city===city)).map(eventCard).join('')||'<p class="muted">No upcoming events match this location.</p>';bindEventRoleActions(list);list.querySelectorAll('[data-group]').forEach(button=>button.onclick=()=>group(button.dataset.group));list.querySelectorAll('[data-event-details]').forEach(button=>button.onclick=()=>eventDetails(button.dataset.eventDetails))}
-async function silentLiveSync(manual=false){if(!canLiveSync()){if(manual)notice('Finish editing before refreshing this page.');return}const y=Math.max(window.scrollY,document.documentElement.scrollTop,document.body.scrollTop,document.scrollingElement?.scrollTop||0);try{if(document.querySelector('.event-list')){const latest=await api('/api/events');if(JSON.stringify(latest.events)!==JSON.stringify(state.events)){patchUpcomingEvents(latest.events);if(!manual)restoreLiveScroll(y);notice('Live staffing data updated.')}else if(manual)notice('You are already viewing the latest live data.')}else if(state.view==='shifts'&&document.querySelector('.shift,.tc-shift-card')){await myShifts();if(!manual)restoreLiveScroll(y);if(manual)notice('My shifts refreshed.')}else if(state.view==='supervisor'&&document.querySelector('.staff-row')){await supervisor();if(!manual)restoreLiveScroll(y);if(manual)notice('Supervisor data refreshed.')}else if(manual)notice('This screen is already up to date.')}catch{if(manual)notice('Could not refresh live data right now.')}}
+async function silentLiveSync(manual=false){if(!canLiveSync()){if(manual)notice('Finish editing before refreshing this page.');return}const shiftsView=document.querySelector('.tc-my-shifts'),y=Math.max(window.scrollY,document.documentElement.scrollTop,document.body.scrollTop,document.scrollingElement?.scrollTop||0);try{if(document.querySelector('.event-list')){const latest=await api('/api/events');if(JSON.stringify(latest.events)!==JSON.stringify(state.events)){patchUpcomingEvents(latest.events);if(!manual)restoreLiveScroll(y);notice('Live staffing data updated.')}else if(manual)notice('You are already viewing the latest live data.')}else if(state.view==='shifts'&&shiftsView){await syncMyShifts(shiftsView,manual)}else if(state.view==='supervisor'&&document.querySelector('.staff-row')){await supervisor();if(!manual)restoreLiveScroll(y);if(manual)notice('Supervisor data refreshed.')}else if(manual)notice('This screen is already up to date.')}catch{if(manual)notice('Could not refresh live data right now.')}}
 setInterval(silentLiveSync,20000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)setTimeout(silentLiveSync,700)});
-new MutationObserver(()=>{document.querySelectorAll('[data-rate]').forEach(button=>{if(button.dataset.supervisorRatingAvailable==='false'||button.parentElement.querySelector('[data-supervisor-feedback]'))return;const event=state.events.find(item=>String(item.id)===String(button.dataset.rate));if(Number(event?.supervisorId)===Number(state.user?.id))return;const feedback=document.createElement('button');feedback.className='action outline';feedback.dataset.supervisorFeedback=button.dataset.rate;feedback.textContent='Rate supervisor';feedback.onclick=()=>supervisorFeedbackForm(button.dataset.rate);button.insertAdjacentElement('afterend',feedback)})}).observe(root,{childList:true,subtree:true});
 new MutationObserver(()=>{const refresh=document.querySelector('#refreshLive');if(refresh)refresh.onclick=()=>{if(!navigator.onLine){notice('You are offline. Live data cannot be refreshed yet.');return}silentLiveSync(true)}}).observe(root,{childList:true,subtree:true});
 function home(){const allEvents=state.events;state.events=allEvents.filter(event=>event.status!=='completed'&&event.status!=='cancelled');try{return renderUpcomingOnly()}finally{state.events=allEvents}}
 let activeChatSocket,chatPoll,chatReconnectTimer,chatPresenceTimer;
@@ -196,36 +195,93 @@ new MutationObserver(()=>{const mark=document.querySelector('.event-chat .chat-a
 /* Keep reactions quiet until a crew member chooses a message. */
 document.addEventListener('click',event=>{if(event.target.closest('[data-delete-chat-message],[data-chat-mute]'))return;const bubble=event.target.closest('.chat-bubble');if(bubble&&!event.target.closest('.chat-reactions')){document.querySelectorAll('.chat-bubble.reaction-open').forEach(item=>{if(item!==bubble)item.classList.remove('reaction-open')});bubble.classList.toggle('reaction-open')}else if(!event.target.closest('.chat-reactions'))document.querySelectorAll('.chat-bubble.reaction-open').forEach(item=>item.classList.remove('reaction-open'))});
 
-// Refined My shifts: each event owns its status and actions on every screen size.
+const MY_SHIFTS_REFRESH_MS=60000;
+let myShiftsLastFetch=0,myShiftsSyncing=false;
+
+async function syncMyShifts(view,manual){
+  if(myShiftsSyncing||(!manual&&Date.now()-myShiftsLastFetch<MY_SHIFTS_REFRESH_MS))return;
+  myShiftsSyncing=true;
+  myShiftsLastFetch=Date.now();
+  try{
+    const data=await api('/api/my-shifts');
+    if(!view.isConnected||state.view!=='shifts')return;
+    const updated=document.createElement('template');
+    updated.innerHTML=myShiftGroups(data.shifts||[]);
+    syncShiftItems(view.querySelector('.tc-shift-groups'),updated.content,(group,next)=>{
+      const count=group.querySelector('.manage-count');
+      if(!count)return;
+      const nextCount=next.querySelector('.manage-count').textContent;
+      if(count.textContent!==nextCount)count.textContent=nextCount;
+      syncShiftItems(group.querySelector('.tc-shift-list'),next.querySelector('.tc-shift-list'),(card,updatedCard)=>{
+        if(card.className!==updatedCard.className)card.className=updatedCard.className;
+        for(const selector of ['.event-art','.event-card-copy','.tc-shift-status','.tc-shift-actions']){
+          const currentPart=card.querySelector(selector),updatedPart=updatedCard.querySelector(selector);
+          if(!currentPart.isEqualNode(updatedPart))currentPart.replaceWith(updatedPart);
+        }
+      });
+    });
+    if(manual)notice('My shifts refreshed.');
+  }finally{
+    myShiftsSyncing=false;
+  }
+}
+
+// Match cards by assignment so a background update keeps their image and controls in place.
+function syncShiftItems(current,next,update){
+  const incoming=[...next.children];
+  const keys=new Set(incoming.map(item=>item.dataset.shiftKey));
+  const existing=new Map();
+  for(const item of [...current.children]){
+    const key=item.dataset.shiftKey;
+    if(keys.has(key))existing.set(key,item);
+    else item.remove();
+  }
+  let position=current.firstElementChild;
+  for(const updated of incoming){
+    const item=existing.get(updated.dataset.shiftKey)||updated;
+    if(item!==updated)update(item,updated);
+    if(item!==position)current.insertBefore(item,position);
+    position=item.nextElementSibling;
+  }
+}
+
+function myShiftGroups(shifts){
+  const formatWhen=value=>new Date(value).toLocaleString('en-ZA',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+  const statusFor=shift=>{
+    const eventStatus=String(shift.status||'').toLowerCase(),assignment=String(shift.assignment_status||'').toLowerCase();
+    if(eventStatus==='completed')return {label:'Completed',tone:'complete',group:'completed'};
+    if(eventStatus==='cancelled'||assignment==='cancelled')return {label:'Cancelled',tone:'cancelled',group:'other'};
+    if(assignment==='declined')return {label:'Not selected',tone:'cancelled',group:'other'};
+    if(assignment==='requested')return {label:'Awaiting approval',tone:'pending',group:'active'};
+    return {label:'Confirmed',tone:'confirmed',group:'active'};
+  };
+  const card=shift=>{
+    const status=statusFor(shift),supervisorId=Number(shift.supervisor_id||0),canCancel=['confirmed','requested'].includes(String(shift.assignment_status||'').toLowerCase())&&new Date(shift.starts_at).getTime()>Date.now()&&status.group==='active',canRateSupervisor=status.group==='completed'&&Number(shift.is_supervisor)!==1&&supervisorId>0&&supervisorId!==Number(state.user.id),missingSupervisor=status.group==='completed'&&Number(shift.is_supervisor)!==1&&!supervisorId,crewPeers=Number(shift.crew_peer_total||0),crewComplete=Number(shift.crew_rating_complete)===1,supervisorComplete=Number(shift.supervisor_rating_complete)===1;
+    const crewAction=status.group==='completed'&&crewPeers>0?(crewComplete?'<button class="action outline tc-rating-complete" disabled>Crew feedback complete</button>':'<button class="action outline" data-rate="'+shift.event_id+'">Rate crew</button>'):'';
+    const supervisorAction=canRateSupervisor?(supervisorComplete?'<button class="action outline tc-rating-complete" disabled>Leadership rating complete</button>':'<button class="action outline" data-supervisor-feedback="'+shift.event_id+'">Rate leadership</button>'):missingSupervisor?'<span class="tc-rating-unavailable">No supervisor assigned</span>':'';
+    const action=status.group==='completed'?crewAction+supervisorAction:canCancel?'<button class="action outline" data-cancel="'+shift.event_id+'">Cancel</button>':'';
+    return '<article class="manage-event-card tc-shift-card tc-shift-'+status.tone+'" data-shift-key="'+Number(shift.event_id)+'-'+Number(shift.is_supervisor||0)+'"><header class="event-card-header">'+eventCardHeading({id:shift.event_id,hasImage:shift.hasImage},'<div class="tc-shift-copy"><span class="eyebrow tc-shift-eyebrow">'+esc(shift.role_title||'Event crew')+'</span><h3 class="event-card-title">'+esc(shift.title)+'</h3><p>'+formatWhen(shift.starts_at)+'</p></div>')+'<span class="manage-event-status tc-shift-status '+status.tone+'">'+status.label+'</span></header><div class="tc-shift-actions">'+action+'</div></article>';
+  };
+  const groups=[
+    {name:'Active shifts',copy:'Your upcoming and awaiting-approval work.',key:'active'},
+    {name:'Completed events',copy:'Feedback stays available after an event is completed.',key:'completed'},
+    {name:'Other records',copy:'Cancelled or unconfirmed shift history.',key:'other'}
+  ].map(group=>({...group,items:shifts.filter(shift=>statusFor(shift).group===group.key)})).filter(group=>group.items.length);
+  return groups.map(group=>'<section class="manage-block tc-shift-group tc-shift-group-'+group.key+'" data-shift-key="'+group.key+'"><div class="manage-block-head tc-shift-group-head"><div><span class="eyebrow">'+group.name.toUpperCase()+'</span><h3>'+group.name+'</h3><p>'+group.copy+'</p></div><span class="manage-count">'+group.items.length+' event'+(group.items.length===1?'':'s')+'</span></div><div class="tc-shift-list">'+group.items.map(card).join('')+'</div></section>').join('')||'<section class="manage-block tc-shift-empty" data-shift-key="empty"><span>✦</span><h3>No shifts yet</h3><p>Your requests and confirmed event work will appear here.</p></section>';
+}
+
 async function myShifts(){
   try{
     const data=await api('/api/my-shifts');
+    myShiftsLastFetch=Date.now();
     state.view='shifts';
-    const formatWhen=value=>new Date(value).toLocaleString('en-ZA',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-    const statusFor=shift=>{
-      const eventStatus=String(shift.status||'').toLowerCase(),assignment=String(shift.assignment_status||'').toLowerCase();
-      if(eventStatus==='completed')return {label:'Completed',tone:'complete',group:'completed'};
-      if(eventStatus==='cancelled'||assignment==='cancelled')return {label:'Cancelled',tone:'cancelled',group:'other'};
-      if(assignment==='declined')return {label:'Not selected',tone:'cancelled',group:'other'};
-      if(assignment==='requested')return {label:'Awaiting approval',tone:'pending',group:'active'};
-      return {label:'Confirmed',tone:'confirmed',group:'active'};
-    };
-    const card=shift=>{
-      const status=statusFor(shift),supervisorId=Number(shift.supervisor_id||0),canCancel=['confirmed','requested'].includes(String(shift.assignment_status||'').toLowerCase())&&new Date(shift.starts_at).getTime()>Date.now()&&status.group==='active',canRateSupervisor=status.group==='completed'&&Number(shift.is_supervisor)!==1&&supervisorId>0&&supervisorId!==Number(state.user.id),missingSupervisor=status.group==='completed'&&Number(shift.is_supervisor)!==1&&!supervisorId,crewPeers=Number(shift.crew_peer_total||0),crewComplete=Number(shift.crew_rating_complete)===1,supervisorComplete=Number(shift.supervisor_rating_complete)===1;
-      const crewAction=status.group==='completed'&&crewPeers>0?(crewComplete?'<button class="action outline tc-rating-complete" disabled>Crew feedback complete</button>':'<button class="action outline" data-rate="'+shift.event_id+'" data-supervisor-rating-available="'+String(canRateSupervisor)+'">Rate crew</button>'):'';
-      const supervisorAction=canRateSupervisor?(supervisorComplete?'<button class="action outline tc-rating-complete" disabled>Leadership rating complete</button>':'<button class="action outline" data-supervisor-feedback="'+shift.event_id+'">Rate leadership</button>'):missingSupervisor?'<span class="tc-rating-unavailable">No supervisor assigned</span>':'';
-      const action=status.group==='completed'?crewAction+supervisorAction:canCancel?'<button class="action outline" data-cancel="'+shift.event_id+'">Cancel</button>':'';
-      return '<article class="manage-event-card tc-shift-card tc-shift-'+status.tone+'"><header class="event-card-header">'+eventCardHeading({id:shift.event_id,hasImage:shift.hasImage},'<div class="tc-shift-copy"><span class="eyebrow tc-shift-eyebrow">'+esc(shift.role_title||'Event crew')+'</span><h3 class="event-card-title">'+esc(shift.title)+'</h3><p>'+formatWhen(shift.starts_at)+'</p></div>')+'<span class="manage-event-status tc-shift-status '+status.tone+'">'+status.label+'</span></header><div class="tc-shift-actions">'+action+'</div></article>';
-    };
-    const groups=[
-      {name:'Active shifts',copy:'Your upcoming and awaiting-approval work.',key:'active'},
-      {name:'Completed events',copy:'Feedback stays available after an event is completed.',key:'completed'},
-      {name:'Other records',copy:'Cancelled or unconfirmed shift history.',key:'other'}
-    ].map(group=>({...group,items:(data.shifts||[]).filter(shift=>statusFor(shift).group===group.key)})).filter(group=>group.items.length);
-    const content=groups.map(group=>'<section class="manage-block tc-shift-group"><div class="manage-block-head tc-shift-group-head"><div><span class="eyebrow">'+group.name.toUpperCase()+'</span><h3>'+group.name+'</h3><p>'+group.copy+'</p></div><span class="manage-count">'+group.items.length+' event'+(group.items.length===1?'':'s')+'</span></div><div class="tc-shift-list">'+group.items.map(card).join('')+'</div></section>').join('')||'<section class="manage-block tc-shift-empty"><span>✦</span><h3>No shifts yet</h3><p>Your requests and confirmed event work will appear here.</p></section>';
-    shell('<section class="section manage-workspace tc-my-shifts"><header class="manage-workspace-head"><div><span class="eyebrow">MY WORK</span><h2>My shifts</h2><p>Your event work, status and feedback in one clear view.</p></div></header>'+content+'</section>');
-    document.querySelectorAll('[data-cancel]').forEach(button=>button.onclick=()=>cancel(button.dataset.cancel));
-    document.querySelectorAll('[data-rate]').forEach(button=>button.onclick=()=>rateCrew(button.dataset.rate));
-    document.querySelectorAll('[data-supervisor-feedback]').forEach(button=>button.onclick=()=>supervisorFeedbackForm(button.dataset.supervisorFeedback));
+    shell('<section class="section manage-workspace tc-my-shifts"><header class="manage-workspace-head"><div><span class="eyebrow">MY WORK</span><h2>My shifts</h2><p>Your event work, status and feedback in one clear view.</p></div></header><div class="tc-shift-groups">'+myShiftGroups(data.shifts||[])+'</div></section>');
+    document.querySelector('.tc-shift-groups').addEventListener('click',event=>{
+      const button=event.target.closest('[data-cancel],[data-rate],[data-supervisor-feedback]');
+      if(!button)return;
+      if(button.dataset.cancel)cancel(button.dataset.cancel);
+      if(button.dataset.rate)rateCrew(button.dataset.rate);
+      if(button.dataset.supervisorFeedback)supervisorFeedbackForm(button.dataset.supervisorFeedback);
+    });
   }catch(error){notice(error.message)}
 }

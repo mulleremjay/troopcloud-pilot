@@ -480,3 +480,27 @@
   .manage-event-card > .event-card-header{grid-template-columns:minmax(0,1fr)}
   .event-card-header > .manage-event-status{justify-self:start}
 }
+
+.tc-shift-group-active .tc-shift-card,
+.tc-shift-group-active .event-card-header{
+  grid-template-columns:minmax(0,1fr);
+  align-items:start;
+  text-align:left;
+}
+.tc-shift-group-active .event-card-heading{
+  align-items:flex-start;
+}
+.tc-shift-group-active .tc-shift-status{
+  justify-self:start;
+}
+.tc-shift-group-active .tc-shift-actions{
+  display:flex;
+  justify-content:flex-start;
+}
+.tc-shift-group-active .tc-shift-actions > .action{
+  flex:0 1 auto;
+  width:auto!important;
+}
+.tc-shift-group-active .tc-shift-actions:empty{
+  display:none;
+}

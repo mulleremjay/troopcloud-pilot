@@ -1,5 +1,6 @@
 # Changes in this release
 
+- Restored direct Home, My shifts and profile dashboard implementations so the bundled application uses the intended overrides.
 - Fixed the two malformed Worker function declarations that prevented Wrangler from deploying release 2026.12.15.3.
 - Added a build-time Worker parser check so malformed Worker syntax fails before deployment.
 - Added a strict Content Security Policy and removed the remaining inline chat-avatar handler.

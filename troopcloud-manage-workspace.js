@@ -80,8 +80,7 @@ async function buildManageWorkspace(){
 }
 
 /* Supervisors receive only anonymous event feedback; staff performance remains a separate system. */
-const troopcloudStaffProfileDashboard=window.profileDashboard;
-window.profileDashboard=async function(){
+async function profileDashboard(){
   if(state.user?.role!=='supervisor')return troopcloudStaffProfileDashboard();
   try{
     const data=await api('/api/profile'),profile=data.profile||{},feedback=data.supervisorFeedback||{},average=feedback.average??null,responses=Number(feedback.responses||0),photoUrl='/api/profile/photo?x='+Date.now();
@@ -97,7 +96,7 @@ window.profileDashboard=async function(){
     tools.onclick=event=>{event.stopPropagation();const open=menu.hidden;menu.hidden=!open;tools.setAttribute('aria-expanded',String(open))};
     setTimeout(()=>document.addEventListener('click',event=>{if(!menu.hidden&&!event.target.closest('.profile-photo-control'))closeMenu()},{once:false}),0);
     document.querySelector('#openProfilePhoto').onclick=()=>{const viewer=document.createElement('section');viewer.className='profile-photo-viewer';viewer.setAttribute('role','dialog');viewer.setAttribute('aria-modal','true');viewer.setAttribute('aria-label','Profile photo');viewer.innerHTML='<button type="button" class="profile-photo-viewer-close" aria-label="Close photo">×</button><img src="'+photoUrl+'" alt="Profile photo for '+manageEscape(state.user.name)+'">';const close=()=>viewer.remove();viewer.querySelector('button').onclick=close;viewer.onclick=event=>{if(event.target===viewer)close()};document.body.append(viewer)};
-    document.querySelector('#changeProfilePhoto').onchange=async event=>{const file=event.target.files?.[0];if(!file)return;closeMenu();const form=new FormData();form.set('image',file);try{const res=await fetch('/api/profile/photo',{method:'POST',body:form}),out=await res.json();if(!res.ok)throw new Error(out.error||'Could not update profile photo.');notice('Profile picture updated.');window.profileDashboard()}catch(error){notice(error.message||'Could not update profile photo.')}};
-    document.querySelector('#removeProfilePhoto').onclick=async()=>{if(!await tcConfirm('Your initials will be shown instead.',{title:'Remove profile photo',confirmLabel:'Remove photo',danger:true}))return;closeMenu();try{const out=await api('/api/profile/photo','DELETE');if(!out.ok)throw new Error('Could not remove profile photo.');notice('Profile picture removed.');window.profileDashboard()}catch(error){notice(error.message||'Could not remove profile photo.')}};
+    document.querySelector('#changeProfilePhoto').onchange=async event=>{const file=event.target.files?.[0];if(!file)return;closeMenu();const form=new FormData();form.set('image',file);try{const res=await fetch('/api/profile/photo',{method:'POST',body:form}),out=await res.json();if(!res.ok)throw new Error(out.error||'Could not update profile photo.');notice('Profile picture updated.');profileDashboard()}catch(error){notice(error.message||'Could not update profile photo.')}};
+    document.querySelector('#removeProfilePhoto').onclick=async()=>{if(!await tcConfirm('Your initials will be shown instead.',{title:'Remove profile photo',confirmLabel:'Remove photo',danger:true}))return;closeMenu();try{const out=await api('/api/profile/photo','DELETE');if(!out.ok)throw new Error('Could not remove profile photo.');notice('Profile picture removed.');profileDashboard()}catch(error){notice(error.message||'Could not remove profile photo.')}};
   }catch(error){notice(error.message)}
-};
+}

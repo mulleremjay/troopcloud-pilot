@@ -9,7 +9,9 @@ function eventCard(e){const date=new Date(e.startsAt),roles=e.roles.map(r=>{
   const action=needsTier?
     '<button type="button" class="action outline" data-role-tier-info="'+Number(r.tier)+'">Needs '+esc(tierLabel(r.tier))+'</button>':
     '<button class="action" '+(reason?'disabled ':'')+'aria-label="'+esc(reason||'Request '+r.title)+'" title="'+esc(reason||'Request this role')+'" data-join="'+r.id+'" data-event="'+e.id+'">'+esc(reason||'Request')+'</button>';
-  return '<div class="role"><span><strong>'+esc(r.title)+' · '+esc(tierLabel(r.tier))+'</strong><small>'+Math.max(0,r.capacity-r.assigned)+' of '+r.capacity+' places open</small></span>'+action+'</div>';
+  const details='<strong>'+esc(r.title)+' · '+esc(tierLabel(r.tier))+'</strong><small>'+
+    Math.max(0,r.capacity-r.assigned)+' of '+r.capacity+' places open</small>';
+  return '<div class="role"><span>'+details+(needsTier?action:'')+'</span>'+(needsTier?'':action)+'</div>';
 }).join(''),peerChat='<button class="peer-chat" data-group="'+e.id+'" aria-label="Chat with peers for '+esc(e.title)+'"><span class="peer-chat-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-9.8 7.1L5 20l1.5-4.1A7.5 7.5 0 1 1 20 11.5Z"/><path d="M9 11.5h.01M12 11.5h.01M15 11.5h.01"/></svg></span><span><b>Chat with peers</b><small>Event crew group</small></span><i>›</i></button>';return '<article class="event event-upcoming"><button class="event-summary" data-event-details="'+e.id+'">'+eventArt(e)+'<span class="event-summary-copy"><b>'+esc(e.title)+'</b><small>'+date.toLocaleString('en-ZA',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+'</small><small>⌖ '+esc(e.city||e.venue)+'</small></span><i>›</i></button><div class="roles">'+roles+'</div>'+(e.myStatus==='confirmed'?peerChat:'')+'</article>'}
 function bindEventRoleActions(scope){
   scope.querySelectorAll('[data-join]').forEach(button=>button.onclick=()=>join(button.dataset.event,button.dataset.join));

@@ -46,7 +46,8 @@ export default {
 async function serveAsset(request, env) {
   const asset=await env.ASSETS.fetch(request),headers=new Headers(asset.headers),url=new URL(request.url);
   const shell=url.pathname==='/'||url.pathname==='/index.html'||url.pathname==='/sw.js'||url.pathname==='/manifest.webmanifest';
-  headers.set('Cache-Control',shell?'no-store, max-age=0, must-revalidate':url.searchParams.has('r')?'public, max-age=31536000, immutable':'no-cache, max-age=0, must-revalidate');
+  const immutableBundle=/^\/assets\/app\.[a-f0-9]{16}\.(?:js|css)$/.test(url.pathname);
+  headers.set('Cache-Control',shell?'no-store, max-age=0, must-revalidate':immutableBundle?'public, max-age=31536000, immutable':'no-cache, max-age=0, must-revalidate');
   headers.set('X-Content-Type-Options','nosniff');
   headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self' 'sha256-QQn5Twud7KVdI3ISLhkVEv1ood0bms2W3vBDfqQ5zhw=' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src https://www.google.com https://challenges.cloudflare.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   headers.set('X-Frame-Options','DENY');

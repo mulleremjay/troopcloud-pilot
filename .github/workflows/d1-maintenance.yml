@@ -1,0 +1,118 @@
+name: TroopCloud D1 maintenance
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Create a backup or apply the migrations
+        type: choice
+        options:
+          - backup
+          - apply
+        default: backup
+      backup_run_id:
+        description: Run ID of the successful backup (apply only)
+        type: string
+      backup_verified:
+        description: I downloaded the backup and verified it opens (apply only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: troopcloud-production-d1
+  cancel-in-progress: false
+
+jobs:
+  maintenance:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CLOUDFLARE_ACCOUNT_ID: '587d6707216c32b0dd713619d823a16c'
+    steps:
+      - name: Validate backup run
+        if: inputs.operation == 'apply'
+        uses: actions/github-script@v7
+        env:
+          BACKUP_RUN_ID: ${{ inputs.backup_run_id }}
+          BACKUP_VERIFIED: ${{ inputs.backup_verified }}
+        with:
+          script: |
+            const runId = process.env.BACKUP_RUN_ID;
+            if (process.env.BACKUP_VERIFIED !== 'true' || !/^[1-9][0-9]*$/.test(runId)) {
+              core.setFailed('Download and verify the backup, then provide its run ID.');
+              return;
+            }
+            const repo = context.repo;
+            const { data: workflow } = await github.rest.actions.getWorkflow({
+              ...repo, workflow_id: 'd1-maintenance.yml'
+            });
+            const { data: run } = await github.rest.actions.getWorkflowRun({
+              ...repo, run_id: Number(runId)
+            });
+            if (run.workflow_id !== workflow.id || run.event !== 'workflow_dispatch' ||
+                run.head_branch !== 'main' || run.head_sha !== context.sha ||
+                run.conclusion !== 'success') {
+              core.setFailed('The backup must be a successful run of this workflow on the current main commit.');
+              return;
+            }
+            const { data } = await github.rest.actions.listWorkflowRunArtifacts({
+              ...repo, run_id: Number(runId)
+            });
+            const fresh = data.artifacts.some(artifact =>
+              artifact.name === 'troopcloud-d1-encrypted-backup' && !artifact.expired &&
+              Date.now() - Date.parse(artifact.created_at) < 24 * 60 * 60 * 1000
+            );
+            if (!fresh) core.setFailed('A backup artifact from the past 24 hours is required.');
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+      - run: bun install --frozen-lockfile
+
+      - name: Export and encrypt the production database
+        if: inputs.operation == 'backup'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TROOPCLOUD_D1_API_TOKEN }}
+          BACKUP_PASSWORD: ${{ secrets.TROOPCLOUD_D1_BACKUP_PASSWORD }}
+        shell: bash
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Set the TROOPCLOUD_D1_API_TOKEN secret}"
+          : "${BACKUP_PASSWORD:?Set the TROOPCLOUD_D1_BACKUP_PASSWORD secret}"
+          if [ "${#BACKUP_PASSWORD}" -lt 24 ]; then
+            echo 'Use a backup password at least 24 characters long.'
+            exit 1
+          fi
+          scratch="$(mktemp -d)"
+          trap 'rm -f -- "$scratch/troopcloud.sql"; rmdir -- "$scratch"' EXIT
+          bun run wrangler d1 export troopcloud-pilot --remote --skip-confirmation --output="$scratch/troopcloud.sql"
+          test -s "$scratch/troopcloud.sql"
+          cd "$scratch"
+          7z a -t7z -mhe=on -p"$BACKUP_PASSWORD" "$RUNNER_TEMP/troopcloud-d1-backup.7z" troopcloud.sql
+          7z t -p"$BACKUP_PASSWORD" "$RUNNER_TEMP/troopcloud-d1-backup.7z"
+
+      - name: Publish only the encrypted archive
+        if: inputs.operation == 'backup'
+        uses: actions/upload-artifact@v4
+        with:
+          name: troopcloud-d1-encrypted-backup
+          path: ${{ runner.temp }}/troopcloud-d1-backup.7z
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Apply and verify the numbered migrations
+        if: inputs.operation == 'apply'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TROOPCLOUD_D1_API_TOKEN }}
+        shell: bash
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Set the TROOPCLOUD_D1_API_TOKEN secret}"
+          bun run wrangler d1 migrations apply troopcloud-pilot --remote
+          bun run wrangler d1 migrations list troopcloud-pilot --remote

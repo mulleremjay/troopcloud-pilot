@@ -2,6 +2,7 @@
 
 - Restored direct Home, My shifts and profile dashboard implementations so the bundled application uses the intended overrides.
 - Removed the ten obsolete stylesheet requests from the page shell and now verify every local page asset exists in `public/`.
+- Added a mocked Playwright browser smoke test for the supervisor board, refined My shifts, supervisor profile and missing static assets.
 - Fixed the two malformed Worker function declarations that prevented Wrangler from deploying release 2026.12.15.3.
 - Added a build-time Worker parser check so malformed Worker syntax fails before deployment.
 - Added a strict Content Security Policy and removed the remaining inline chat-avatar handler.

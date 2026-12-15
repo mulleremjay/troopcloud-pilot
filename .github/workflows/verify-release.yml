@@ -17,5 +17,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Prepare and verify deployed assets
         run: bun install --frozen-lockfile
+      - name: Verify Wrangler deployment bundle
+        run: bun run wrangler deploy --dry-run --config wrangler.jsonc
       - name: Validate a clean local database schema
         run: npx wrangler d1 execute troopcloud-pilot --local --file=schema.sql

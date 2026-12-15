@@ -47,6 +47,13 @@
 }
 :root[data-theme="light"] .manage-profile-avatar{background:linear-gradient(145deg,#176de8,#69a9ff)!important;border-color:#9bc5ee!important;color:#fff!important}
 
+:root[data-theme="light"] .profile-performance .stats-grid > div{
+  background:var(--panel-2);
+  border-color:var(--line);
+}
+:root[data-theme="light"] .profile-performance .stats-grid b{color:var(--text)}
+:root[data-theme="light"] .profile-performance .stats-grid small{color:var(--muted)}
+
 /* Shift, role and chat surfaces that otherwise retain dark component backgrounds. */
 :root[data-theme="light"] :is(.role,.role-builder,.tc-shift-card,.tc-rating-unavailable,.event-upcoming .role){background:#fff!important;border-color:#c7d9eb!important;color:#102d4a!important}
 :root[data-theme="light"] :is(.event-chat,.chat-header,.chat-feed,.chat-compose,.chat-presence,.event-chat:fullscreen,.event-chat.chat-fullscreen){

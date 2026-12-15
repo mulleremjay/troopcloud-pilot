@@ -1,3 +1,27 @@
+const TIER_INFO = {
+  1: {
+    name: 'Runner / Clearing Agent',
+    summary: 'New to the crew, works with close support on site.',
+    description: "Learning the ropes on the ground. Takes on clear runner and clearing tasks with a supervisor or senior crew member nearby. Doesn't set up equipment and isn't expected to work alone yet."
+  },
+  2: {
+    name: 'Seasoned Runner / Clearing Agent',
+    summary: 'Experienced on the ground, needs little supervision.',
+    description: "An experienced runner and clearing agent who knows how events flow and gets on with the job with minimal direction. Reliable, confident with guests and quick to help wherever needed. May support the box office under supervision, but doesn't set up or configure box office systems."
+  },
+  3: {
+    name: 'Box Office Trooper',
+    summary: 'Fully independent, from setup to serving customers.',
+    description: 'Works on their own from start to finish. Sets up and runs a box office station, resolves complex customer queries and steps in to help colleagues. Trusted to work without supervision.'
+  },
+  4: {
+    name: 'Box Office Lead',
+    summary: 'Leads the box office on site.',
+    description: 'Everything a Trooper does, plus setting up the full box office and giving operational support on site without outside help. Handles escalations and complex issues, guides the crew and keeps the operation running smoothly.'
+  }
+};
+const TIER_INTRO = "Your tier shows the kind of work you're ready to do on your own. You can request any role at your tier or below. Supervisors set your tier based on your experience, ratings and event performance.";
+
 const root=document.querySelector('#app');let state={user:null,events:[],view:'home'},noticeTimer,pwaPrompt;
 const offlineShiftKey='troopcloud_offline_shift_brief';
 const themeStorageKey='troopcloud_theme';

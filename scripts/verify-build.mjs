@@ -24,6 +24,12 @@ const index=read(join(publicDir,'index.html'));
 if(index.includes(RELEASE_TOKEN)||index.includes('__TC_'))fail('public/index.html contains an unresolved build token');
 if(!index.includes('/assets/'+jsFile)||!index.includes('/assets/'+cssFile))fail('index.html does not reference the hashed bundles');
 if(/(?:src|href)=["'][^"']+(?:app\.js|styles\.css)/.test(index))fail('index.html still references an unbundled asset');
+for(const match of index.matchAll(/\b(?:href|src)\s*=\s*["']([^"']+)["']/gi)){
+  const value=match[1].trim();
+  if(!value||/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value))continue;
+  const path=value.split(/[?#]/,1)[0].replace(/^\/+/, '')||'index.html';
+  if(!existsSync(join(publicDir,path)))fail('index.html references missing local asset '+value);
+}
 
 const serviceWorker=read(join(publicDir,'sw.js'));
 if(serviceWorker.includes(RELEASE_TOKEN)||serviceWorker.includes('__TC_'))fail('service worker contains an unresolved build token');

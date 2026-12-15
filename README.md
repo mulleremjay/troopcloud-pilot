@@ -41,14 +41,14 @@ Cloudflare bindings (`wrangler.jsonc`): D1 `DB`, R2 `DOCUMENTS`, Durable Object 
    - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (push notifications)
    - `MFA_ENCRYPTION_KEY` (a random 32-byte base64/base64url key for encrypted TOTP secrets)
    - `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` (Cloudflare Turnstile, required after five failed sign-ins)
-5. Deploy with `npx wrangler deploy` (or a Git-connected Worker build; `npm install` creates `public/` automatically).
+5. Run `bun install --frozen-lockfile` to prepare and verify `public/`, then deploy with `npx wrangler deploy` (or use a Git-connected Worker build that runs the same command).
 6. Open the app and use "Set up the first supervisor account" once with the bootstrap key.
 
 Without email secrets, notifications are saved to `notification_log` as `queued`. Without VAPID keys, push is switched off.
 
 ## Releasing a new version
 
-Bump `CACHE` in `sw.js` whenever you change front-end files, and keep `APP_SHELL` aligned with the files copied to `public/`. The build now checks that every cached shell file exists before deployment. Scripts and styles use a network-first update path, so users receive frontend fixes on their next load when online.
+Bump `RELEASE_ID` in `release.mjs`, then run `bun install --frozen-lockfile`. The build creates exactly one content-hashed JavaScript bundle and one content-hashed CSS bundle in `public/assets/`; those files are served immutable while `index.html` and `sw.js` stay revalidated. The service worker caches the hashed bundles first and retains a cached `index.html` fallback for an offline start.
 
 ## Security notes
 
@@ -57,7 +57,7 @@ Bump `CACHE` in `sw.js` whenever you change front-end files, and keep `APP_SHELL
 - Failed login attempts (not successful attempts) trigger Cloudflare Turnstile after five failures; this is a challenge, not an account lockout.
 - Owner, Co-owner and finance-document administrator accounts use encrypted TOTP MFA plus one-use recovery codes for document downloads and supervisor promotions.
 - Registration codes, password reset, setup and co-owner codes are rate limited.
-- Names, phone numbers, event text and similar input reject `<` and `>`; supervisor-only screens also HTML-escape server text. Static responses receive anti-framing, MIME-sniffing, referrer and permissions headers via `_headers`; a strict Content-Security-Policy will be added only after remaining inline frontend handlers are removed.
+- Names, phone numbers, event text and similar input reject `<` and `>`; supervisor-only screens also HTML-escape server text. Static responses receive anti-framing, MIME-sniffing, referrer and permissions headers and a strict Content-Security-Policy via `_headers`.
 - Cross-site POST/DELETE requests and cross-site WebSocket connections are refused.
 - Payroll documents can be downloaded by an authorised finance administrator. After the first successful download, the encrypted file remains available for a 24-hour retry window, then is deleted; unprocessed files expire after 30 days.
 

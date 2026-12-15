@@ -52,7 +52,7 @@ Bump `CACHE` in `sw.js` whenever you change front-end files, and keep `APP_SHELL
 - Registration codes, password reset, setup and co-owner codes are rate limited.
 - Names, phone numbers, event text and similar input reject `<` and `>`; supervisor-only screens also HTML-escape server text. Static responses receive anti-framing, MIME-sniffing, referrer and permissions headers via `_headers`; a strict Content-Security-Policy will be added only after remaining inline frontend handlers are removed.
 - Cross-site POST/DELETE requests and cross-site WebSocket connections are refused.
-- Payroll documents can be downloaded once by a supervisor and are deleted after a successful read, or after 30 days.
+- Payroll documents can be downloaded by an authorised finance administrator. After the first successful download, the encrypted file remains available for a 24-hour retry window, then is deleted; unprocessed files expire after 30 days.
 
 ## Testing order
 

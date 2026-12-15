@@ -11,7 +11,7 @@ const root=resolve(join(fileURLToPath(new URL('.',import.meta.url)),'..'));
 const publicDir=join(root,'public');
 const user={id:91,name:'Sam',surname:'Supervisor',role:'supervisor',tier:3,status:'active'};
 const events=[
-  {id:1,title:'Open board event',startsAt:'2027-01-15T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'open',roles:[{id:11,title:'Guest services',tier:1,capacity:3,assigned:0},{id:14,title:'Box office',tier:4,capacity:1,assigned:0}]},
+  {id:1,title:'Open board event',startsAt:'2027-01-15T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'open',roles:[{id:11,title:'Guest services',tier:1,capacity:3,assigned:0},{id:14,title:'Box office',tier:4,capacity:1,assigned:0},{id:15,title:'Running Supervisor',tier:2,capacity:2,assigned:0}]},
   {id:2,title:'Cancelled board event',startsAt:'2027-01-16T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'cancelled',roles:[{id:12,title:'Guest services',tier:1,capacity:3,assigned:0}]},
   {id:3,title:'Completed board event',startsAt:'2027-01-17T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'completed',roles:[{id:13,title:'Guest services',tier:1,capacity:3,assigned:0}]}
 ];
@@ -232,10 +232,35 @@ try{
   assert.equal(sessionsCreated,1);
   assert.equal(rateLimitsCleared,true);
 
-  const staffPage=await browser.newPage();
+  const staffPage=await browser.newPage({viewport:{width:430,height:932},isMobile:true,hasTouch:true});
   staffPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
   await staffPage.route('**/api/me',route=>route.fulfill({json:{user:staffUser}}));
   await staffPage.goto(origin+'/index.html');
+  const longTierButton=staffPage.getByRole('button',{
+    name:'Needs Tier 2 · Seasoned Runner / Clearing Agent',exact:true
+  });
+  await longTierButton.waitFor();
+  for(const width of [430,320]){
+    await staffPage.setViewportSize({width,height:932});
+    const layout=await longTierButton.evaluate(button=>{
+      const role=button.closest('.role');
+      const title=role.querySelector('strong').getBoundingClientRect();
+      const availability=role.querySelector('small').getBoundingClientRect();
+      const card=role.getBoundingClientRect();
+      const action=button.getBoundingClientRect();
+      return {titleWidth:title.width,cardWidth:card.width,availabilityBottom:availability.bottom,
+        actionTop:action.top,actionRight:action.right,cardRight:card.right};
+    });
+    assert.ok(layout.titleWidth>layout.cardWidth*0.75,'role copy should keep most of the card width at '+width+'px');
+    assert.ok(layout.actionTop>=layout.availabilityBottom-1,'the tier action should sit below the availability at '+width+'px');
+    assert.ok(layout.actionRight<=layout.cardRight+1,'the tier action should fit inside the card at '+width+'px');
+  }
+  await staffPage.setViewportSize({width:430,height:932});
+  await longTierButton.click();
+  const longTierDialog=staffPage.getByRole('dialog',{name:'Tier 2 · Seasoned Runner / Clearing Agent'});
+  await longTierDialog.getByText(/minimal direction/).waitFor();
+  await longTierDialog.getByRole('button',{name:'Close',exact:true}).click();
+
   await staffPage.getByRole('button',{name:'Needs Tier 4 · Box Office Lead',exact:true}).click();
   const tierDialog=staffPage.getByRole('dialog',{name:'Tier 4 · Box Office Lead'});
   await tierDialog.getByText(/Handles escalations and complex issues/).waitFor();

@@ -32,6 +32,8 @@ Cloudflare bindings (`wrangler.jsonc`): D1 `DB`, R2 `DOCUMENTS`, Durable Object 
    - `BOOTSTRAP_KEY`, `SUPERVISOR_EMAIL`
    - `BREVO_API_KEY`, `BREVO_FROM_EMAIL`, `BREVO_FROM_NAME` (email; Resend via `RESEND_API_KEY` / `RESEND_FROM` is still supported as a fallback)
    - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (push notifications)
+   - `MFA_ENCRYPTION_KEY` (a random 32-byte base64/base64url key for encrypted TOTP secrets)
+   - `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` (Cloudflare Turnstile, required after five failed sign-ins)
 5. Deploy with `npx wrangler deploy` (or a Git-connected Worker build; `npm install` creates `public/` automatically).
 6. Open the app and use "Set up the first supervisor account" once with the bootstrap key.
 
@@ -45,7 +47,9 @@ Bump `CACHE` in `sw.js` whenever you change front-end files, and keep `APP_SHELL
 
 - Passwords: PBKDF2-SHA-256 (100,000 iterations, the Workers maximum), constant-time comparison, 10 to 200 characters.
 - Session tokens are stored only as hashes. Deactivating or deleting an account ends its sessions immediately.
-- Login, registration codes, password reset, setup and co-owner codes are rate limited.
+- Failed login attempts (not successful attempts) trigger Cloudflare Turnstile after five failures; this is a challenge, not an account lockout.
+- Owner, Co-owner and finance-document administrator accounts use encrypted TOTP MFA plus one-use recovery codes for document downloads and supervisor promotions.
+- Registration codes, password reset, setup and co-owner codes are rate limited.
 - Names, phone numbers, event text and similar input reject `<` and `>`; supervisor-only screens also HTML-escape server text. Static responses receive anti-framing, MIME-sniffing, referrer and permissions headers via `_headers`; a strict Content-Security-Policy will be added only after remaining inline frontend handlers are removed.
 - Cross-site POST/DELETE requests and cross-site WebSocket connections are refused.
 - Payroll documents can be downloaded once by a supervisor and are deleted after a successful read, or after 30 days.

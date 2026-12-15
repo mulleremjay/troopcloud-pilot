@@ -224,10 +224,41 @@ async function tooMany(env, request, bucket, max, windowSeconds, extra = '') {
   }
 }
 function tooManyResponse() { return respond({ error: 'Too many attempts. Please wait a few minutes and try again.' }, 429, { 'Retry-After': '300' }); }
-async function loginAttemptsRemaining(env,emailAddress){try{const row=await env.DB.prepare('SELECT hits,window FROM rate_limits WHERE key=?').bind('login-email:'+(emailAddress||'unknown')).first(),currentWindow=Math.floor(Date.now()/1000/900),hits=row&&Number(row.window)===currentWindow?Number(row.hits):0;return Math.max(0,8-hits);}catch(error){console.error('Could not read remaining login attempts',String(error));return null;}}
-async function loginTooManyResponse(env,request,emailAddress){try{const ip=request.headers.get('CF-Connecting-IP')||'unknown',now=Math.floor(Date.now()/1000),rows=await env.DB.prepare('SELECT key,hits,expires FROM rate_limits WHERE key IN (?,?)').bind('login-ip:'+ip,'login-email:'+(emailAddress||ip)).all(),locked=(rows.results||[]).filter(row=>Number(row.expires)>now&&((row.key==='login-ip:'+ip&&Number(row.hits)>60)||(row.key==='login-email:'+(emailAddress||ip)&&Number(row.hits)>8))),wait=Math.max(1,...locked.map(row=>Number(row.expires)-now)),minutes=Math.max(1,Math.ceil(wait/60));return respond({error:'Too many sign-in attempts. Try again in about '+minutes+' minute'+(minutes===1?'':'s')+'.'},429,{'Retry-After':String(wait)});}catch{return tooManyResponse();}}
+async function loginFailureSnapshot(env,request,emailAddress){
+  const ip=request.headers.get('CF-Connecting-IP')||'unknown',now=Math.floor(Date.now()/1000),emailKey='login-failed-email:'+(emailAddress||'unknown'),ipKey='login-failed-ip:'+ip;
+  try{
+    const rows=await env.DB.prepare('SELECT key,hits,expires FROM rate_limits WHERE key IN (?,?)').bind(emailKey,ipKey).all(),values=new Map((rows.results||[]).filter(row=>Number(row.expires)>now).map(row=>[row.key,Number(row.hits)||0]));
+    const emailFailures=values.get(emailKey)||0,ipFailures=values.get(ipKey)||0;
+    return {emailFailures,ipFailures,required:emailFailures>=5||ipFailures>=60};
+  }catch(error){console.error('Could not read failed login attempts',String(error));return {emailFailures:0,ipFailures:0,required:false}}
+}
+async function recordLoginFailure(env,request,emailAddress){
+  await Promise.all([
+    tooMany(env,request,'login-failed-ip',60,300),
+    tooMany(env,request,'login-failed-email',5,900,emailAddress||'unknown')
+  ]);
+  return loginFailureSnapshot(env,request,emailAddress);
+}
+async function clearLoginFailures(env,request,emailAddress){
+  const ip=request.headers.get('CF-Connecting-IP')||'unknown';
+  await env.DB.prepare('DELETE FROM rate_limits WHERE key IN (?,?)').bind('login-failed-email:'+(emailAddress||'unknown'),'login-failed-ip:'+ip).run().catch(error=>console.error('Could not clear failed login attempts',String(error)));
+}
+async function validateTurnstile(env,request,token){
+  const secret=String(env.TURNSTILE_SECRET_KEY||''),siteKey=String(env.TURNSTILE_SITE_KEY||'');
+  if(!secret||!siteKey)return {configured:false,valid:false};
+  if(!token)return {configured:true,valid:false};
+  try{
+    const form=new FormData();form.set('secret',secret);form.set('response',String(token));form.set('remoteip',request.headers.get('CF-Connecting-IP')||'');
+    const response=await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'POST',body:form}),result=await response.json().catch(()=>({}));
+    const hostname=new URL(request.url).hostname;
+    return {configured:true,valid:Boolean(response.ok&&result.success&&(!result.hostname||result.hostname===hostname))};
+  }catch(error){console.error('Turnstile validation failed',String(error));return {configured:true,valid:false}}
+}
+function turnstileRequiredResponse(configured,siteKey){
+  return respond({error:configured?'Complete the security verification before signing in.':'Sign-in verification is not configured yet. Ask the Owner to add the Turnstile secrets.',turnstileRequired:true,turnstileSiteKey:configured?siteKey:null},configured?403:503);
+}
 
-// ---------- Background work ----------
+// ---------- Background work ----------// ---------- Background work ----------
 // Sends the work after the response when a request context exists (so users never wait for
 // Brevo or push services); otherwise (cron) the caller simply awaits it.
 function defer(promise) {
@@ -656,15 +687,26 @@ async function setup(request, env) {
 }
 
 async function login(request, env) {
-  const body = await request.json(), emailAddress = String(body.email || '').trim().toLowerCase().slice(0, 254), password = String(body.password || '');
-  const limited=await tooMany(env, request, 'login-ip', 60, 300)||await tooMany(env, request, 'login-email', 8, 900, emailAddress);if(limited)return loginTooManyResponse(env,request,emailAddress);const attemptsRemaining=await loginAttemptsRemaining(env,emailAddress);
-  if (password.length > 200) return respond({ error:'Incorrect email or password.' },401);
-  const user = await env.DB.prepare('SELECT * FROM users WHERE email=?').bind(emailAddress).first();
+  const body=await request.json().catch(()=>({})),emailAddress=String(body.email||'').trim().toLowerCase().slice(0,254),password=String(body.password||'');
+  const failureState=await loginFailureSnapshot(env,request,emailAddress);
+  if(failureState.required){
+    const challenge=await validateTurnstile(env,request,body.turnstileToken);
+    if(!challenge.valid)return turnstileRequiredResponse(challenge.configured,String(env.TURNSTILE_SITE_KEY||''));
+  }
+  if(password.length>200){
+    const next=await recordLoginFailure(env,request,emailAddress);
+    return next.required?turnstileRequiredResponse(Boolean(env.TURNSTILE_SECRET_KEY&&env.TURNSTILE_SITE_KEY),String(env.TURNSTILE_SITE_KEY||'')):respond({error:'Incorrect email or password.'},401);
+  }
+  const user=await env.DB.prepare('SELECT * FROM users WHERE email=?').bind(emailAddress).first();
   // Unknown emails still pay the hashing cost so response time does not reveal which accounts exist.
-  const matches = user ? await passwordMatch(password, user.password_salt, user.password_hash) : (await passwordHash(password, DUMMY_SALT), false);
-  if (!matches) return respond({ error:'Incorrect email or password.'+(attemptsRemaining===null?'':' '+attemptsRemaining+' '+(attemptsRemaining===1?'attempt':'attempts')+' remaining before a 15-minute lock.') },401);
-  if (user.status === 'pending') return respond({ error:'Your registration is awaiting supervisor approval.' },403);
-  if (user.status !== 'active') return respond({ error:'This account is unavailable.' },403);
+  const matches=user?await passwordMatch(password,user.password_salt,user.password_hash):(await passwordHash(password,DUMMY_SALT),false);
+  if(!matches){
+    const next=await recordLoginFailure(env,request,emailAddress);
+    return next.required?turnstileRequiredResponse(Boolean(env.TURNSTILE_SECRET_KEY&&env.TURNSTILE_SITE_KEY),String(env.TURNSTILE_SITE_KEY||'')):respond({error:'Incorrect email or password.'},401);
+  }
+  if(user.status==='pending')return respond({error:'Your registration is awaiting supervisor approval.'},403);
+  if(user.status!=='active')return respond({error:'This account is unavailable.'},403);
+  await clearLoginFailures(env,request,emailAddress);
   try{
     const previous=await me(request,env);
     if(previous){
@@ -676,11 +718,9 @@ async function login(request, env) {
       if(oldToken)await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await tokenHash(oldToken)).run();
     }
   }catch(error){console.error('Previous session cleanup failed',String(error));}
-  // Only a hash of the session token is stored, so a database leak cannot be replayed as logins.
-  const token = crypto.randomUUID() + crypto.randomUUID(), expires = new Date(Date.now()+1209600000).toISOString();
+  const token=crypto.randomUUID()+crypto.randomUUID(),expires=new Date(Date.now()+1209600000).toISOString();
   await env.DB.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)').bind(await tokenHash(token),user.id,expires).run();
-  try{await env.DB.prepare('DELETE FROM rate_limits WHERE key=?').bind('login-email:'+emailAddress).run();}catch(error){console.error('Could not clear login attempts',String(error));}
-  return respond({ user:clean(user) },200,{ 'Set-Cookie':'tc_session='+token+'; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=1209600' });
+  return respond({user:clean(user)},200,{'Set-Cookie':'tc_session='+token+'; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=1209600'});
 }
 async function logout(request,env) {
   const user=await me(request,env),token=cookie(request,'tc_session'),body=await request.json().catch(()=>({}));

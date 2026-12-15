@@ -22,10 +22,12 @@ const shifts=[
 const profile={id:91,name:'Sam',surname:'Supervisor',profile_completed:true,region:'Cape Town'};
 const staffUser={id:92,name:'Test',surname:'Crew',role:'staff',tier:1};
 const now=new Date().toISOString();
+const supervisorTodayShift={id:1,starts_at:now,assignment_status:'confirmed',is_supervisor:1};
 const todayShift={id:4,title:'Unfenced shift',starts_at:now,assignment_status:'confirmed',is_supervisor:0,role_title:'Crew'};
 const unfencedEvent={id:4,title:todayShift.title,venue:'Harbour Hall',call_time:now,checkin_required:false};
 const replacement={id:92,user_id:92,role_id:11,name:'Jamie',surname:'Replacement',tier:1,role_title:'Guest services',available:1,region_match:1,overlap:0};
 const unexpectedApi=[],notFound=[];
+let documentReads=0;
 const testEmail='turnstile@example.invalid',testPassword='correct test password';
 const salt=Buffer.alloc(16,1),loginUser={
   ...user,email:testEmail,password_salt:salt.toString('base64'),
@@ -83,6 +85,10 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/profile')return json(response,{profile,shifts,rating:{attendance:4.8,readiness:4.7,service:4.9},recognition:2,supervisorFeedback:{average:4.6,responses:7}});
     if(url.pathname==='/api/events')return json(response,{events});
     if(url.pathname==='/api/my-shifts')return json(response,{shifts});
+    if(url.pathname==='/api/documents'){
+      documentReads++;
+      return json(response,{configured:true,documents:[{status:'stored',uploaded_at:now}]});
+    }
     if(url.pathname==='/api/push/status')return json(response,{configured:false,subscribed:false,preferenceEnabled:false});
     if(url.pathname==='/api/events/1')return json(response,{event:{
       id:1,title:events[0].title,starts_at:events[0].startsAt,venue:events[0].venue,city:events[0].city,
@@ -92,7 +98,10 @@ const server=createServer(async(request,response)=>{
       event:{id:1,title:events[0].title,supervisor_id:user.id,supervisor_name:user.name,supervisor_surname:user.surname},
       crew:[],supervisors:[user],suggestions:[replacement]
     });
-    if(url.pathname==='/api/calendar')return json(response,{shifts:[todayShift]});
+    if(url.pathname==='/api/calendar'){
+      const shift=request.headers['x-smoke-viewer']==='supervisor'?supervisorTodayShift:todayShift;
+      return json(response,{shifts:[shift]});
+    }
     if(url.pathname==='/api/events/4')return json(response,{event:unfencedEvent});
     if(url.pathname==='/api/events/2/crew')return json(response,{crew:[]});
     if(url.pathname==='/api/profile/photo'){response.writeHead(200,{'Content-Type':'image/svg+xml'});response.end(photo);return;}
@@ -127,13 +136,31 @@ try{
   assert.match(board||'',/Open board event/);
   assert.doesNotMatch(board||'',/Cancelled board event|Completed board event/);
 
-  await page.route('https://www.google.com/maps**',route=>route.fulfill({status:200,body:''}));
-  await page.locator('[data-event-details="1"]').click();
-  await page.locator('#openRoster').click();
-  await page.getByRole('heading',{name:'Open board event roster'}).waitFor();
-  const suggestion=page.locator('.audit-list li').filter({hasText:'Jamie Replacement'});
-  await suggestion.getByRole('button',{name:'Assign',exact:true}).waitFor();
-  assert.match(await suggestion.textContent()||'',/eligible for Guest services/);
+  await page.setExtraHTTPHeaders({'x-smoke-viewer':'supervisor'});
+  await page.locator('[data-view="shifts"]').click();
+  await page.getByRole('button',{name:'Today',exact:true}).click();
+  const rosterResponse=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/supervisor/events/1/roster');
+  await page.getByRole('button',{name:'Open roster',exact:true}).click();
+  assert.equal((await rosterResponse).status(),200);
+  const suggestion=page.locator('[data-assign-suggestion="0"]');
+  try{
+    await suggestion.waitFor();
+    const row=await suggestion.evaluate(button=>({
+      name:button.closest('li')?.querySelector('b')?.textContent,
+      details:button.closest('li')?.textContent,
+      action:button.textContent.trim()
+    }));
+    assert.equal(row.name,'Jamie Replacement');
+    assert.match(row.details||'',/eligible for Guest services/);
+    assert.equal(row.action,'Assign');
+  }catch(error){
+    const screen=await page.evaluate(()=>({
+      headings:[...document.querySelectorAll('#app h1, #app h2')].map(node=>node.textContent),
+      notice:document.querySelector('#notice')?.textContent,
+      suggestions:document.querySelector('.audit-list')?.textContent
+    }));
+    throw new Error('Roster suggestion did not render: '+JSON.stringify(screen),{cause:error});
+  }
 
   await page.locator('[data-view="shifts"]').click();
   await page.locator('.tc-my-shifts .tc-shift-card').first().waitFor();
@@ -146,6 +173,7 @@ try{
   await page.locator('[data-view="home"]').click();
   await page.locator('#openProfile').click();
   await page.locator('.supervisor-profile-dashboard').waitFor();
+  await page.getByRole('button',{name:'Manage bank confirmation',exact:true}).waitFor();
   assert.match(await page.locator('.supervisor-feedback-summary').textContent()||'',/Leadership rating/);
 
   const signIn=await browser.newPage();
@@ -196,6 +224,19 @@ try{
   staffPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
   await staffPage.route('**/api/me',route=>route.fulfill({json:{user:staffUser}}));
   await staffPage.goto(origin+'/index.html');
+  await staffPage.getByRole('button',{name:'View profile',exact:true}).click();
+  const documentsButton=staffPage.getByRole('button',{name:'Manage bank confirmation',exact:true});
+  await documentsButton.waitFor();
+  assert.equal(documentReads,0,'opening either profile must not fetch documents');
+  await documentsButton.click();
+  const uploadForm=staffPage.locator('#bankDocument');
+  await uploadForm.locator('input[type="file"]').waitFor();
+  await uploadForm.locator('input[type="checkbox"][name="privacyAcknowledged"]').waitFor();
+  await staffPage.getByRole('button',{name:/Back to profile/}).click();
+  await documentsButton.waitFor();
+  await staffPage.getByText(/Latest document: stored/).waitFor();
+  assert.equal(documentReads,1,'returning to the profile uses the status already fetched');
+
   await staffPage.locator('[data-view="shifts"]').click();
   await staffPage.getByRole('button',{name:'Today',exact:true}).click();
   const checkIn=staffPage.locator('.tc-today-card').filter({hasText:todayShift.title})

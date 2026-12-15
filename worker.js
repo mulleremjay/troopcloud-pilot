@@ -244,19 +244,47 @@ async function clearLoginFailures(env,request,emailAddress){
   const ip=request.headers.get('CF-Connecting-IP')||'unknown';
   await env.DB.prepare('DELETE FROM rate_limits WHERE key IN (?,?)').bind('login-failed-email:'+(emailAddress||'unknown'),'login-failed-ip:'+ip).run().catch(error=>console.error('Could not clear failed login attempts',String(error)));
 }
-async function validateTurnstile(env,request,token){
-  const secret=String(env.TURNSTILE_SECRET_KEY||''),siteKey=String(env.TURNSTILE_SITE_KEY||'');
-  if(!secret||!siteKey)return {configured:false,valid:false};
-  if(!token)return {configured:true,valid:false};
-  try{
-    const form=new FormData();form.set('secret',secret);form.set('response',String(token));form.set('remoteip',request.headers.get('CF-Connecting-IP')||'');
-    const response=await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'POST',body:form}),result=await response.json().catch(()=>({}));
-    const hostname=new URL(request.url).hostname;
-    return {configured:true,valid:Boolean(response.ok&&result.success&&(!result.hostname||result.hostname===hostname))};
-  }catch(error){console.error('Turnstile validation failed',String(error));return {configured:true,valid:false}}
+function turnstileKeys(env){
+  return {
+    secret:String(env.TURNSTILE_SECRET_KEY||'').trim(),
+    siteKey:String(env.TURNSTILE_SITE_KEY||'').trim()
+  };
 }
-function turnstileRequiredResponse(configured,siteKey){
-  return respond({error:configured?'Complete the security verification before signing in.':'Sign-in verification is not configured yet. Ask the Owner to add the Turnstile secrets.',turnstileRequired:true,turnstileSiteKey:configured?siteKey:null},configured?403:503);
+
+async function validateTurnstile(request,token,keys){
+  if(!keys.secret||!keys.siteKey)return 'unavailable';
+  if(!token)return 'required';
+  try{
+    const form=new FormData();
+    form.set('secret',keys.secret);
+    form.set('response',String(token));
+    const response=await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify',{method:'POST',body:form});
+    const result=await response.json().catch(()=>({}));
+    const hostname=new URL(request.url).hostname;
+    if(response.ok&&result.success&&result.hostname===hostname)return 'verified';
+
+    const configErrors=['missing-input-secret','invalid-input-secret'];
+    const tokenErrors=['missing-input-response','invalid-input-response','timeout-or-duplicate'];
+    const errors=Array.isArray(result['error-codes'])?result['error-codes']:[];
+    const configurationError=errors.find(code=>configErrors.includes(code));
+    const tokenError=errors.find(code=>tokenErrors.includes(code));
+    const reason=configurationError||(result.success?'hostname-mismatch':tokenError||'upstream-error');
+    console.warn('Turnstile sign-in validation rejected',{reason,status:response.status});
+    return configurationError||result.success||!tokenError?'unavailable':'retry';
+  }catch{
+    console.warn('Turnstile sign-in validation failed to reach Siteverify');
+    return 'unavailable';
+  }
+}
+
+function turnstileRequiredResponse(keys,state='required'){
+  if(!keys.secret||!keys.siteKey||state==='unavailable'){
+    return respond({error:'Sign-in verification is unavailable. Ask the Owner to check the Turnstile settings.',turnstileRequired:true},503);
+  }
+  const message=state==='credentials'?'Incorrect email or password. Check your details before retrying.':
+    state==='retry'?'Cloudflare did not accept the verification. Complete the new check and try again.':
+    'Complete the security verification, then select Sign in.';
+  return respond({error:message,turnstileRequired:true,turnstileSiteKey:keys.siteKey},state==='credentials'?401:403);
 }
 
 // ---------- Background work ----------// ---------- Background work ----------
@@ -638,7 +666,7 @@ async function expireSecureDocuments(env){
 }
 function safeFileName(value){return String(value||'document').replace(/[^a-zA-Z0-9._ -]/g,'_').slice(0,120)}
 async function requestPasswordReset(request,env){const body=await request.json(),emailAddress=normalEmail(body.email);if(!emailAddress)return respond({error:'Enter your email address.'},400);if(await tooMany(env,request,'reset-ip',8,900)||await tooMany(env,request,'reset-email',3,900,emailAddress))return tooManyResponse();const user=await env.DB.prepare("SELECT id,email FROM users WHERE email=? AND status='active'").bind(emailAddress).first();if(user){const token=crypto.randomUUID()+crypto.randomUUID(),hash=await tokenHash(token),expires=new Date(Date.now()+30*60*1000).toISOString();await env.DB.prepare("DELETE FROM password_resets WHERE user_id=? OR datetime(expires_at) < datetime('now')").bind(user.id).run();await env.DB.prepare("INSERT INTO password_resets (user_id,token_hash,expires_at) VALUES (?,?,?)").bind(user.id,hash,expires).run();const link=new URL('/?reset='+encodeURIComponent(token),new URL(request.url).origin).toString();await passwordResetEmail(env,user.id,user.email,link);await audit(env,null,'password_reset.requested','user',user.id,'')};return respond({ok:true,message:'If that account exists, a password-reset email has been sent.'})}
-async function confirmPasswordReset(request,env){const body=await request.json(),token=String(body.token||''),password=String(body.password||'');if(await tooMany(env,request,'reset-confirm',10,900))return tooManyResponse();if(!token||password.length<10||password.length>200)return respond({error:'Use a valid reset link and a password of 10 to 200 characters.'},400);const row=await env.DB.prepare("SELECT password_resets.*,users.email user_email FROM password_resets JOIN users ON users.id=password_resets.user_id WHERE token_hash=? AND used_at IS NULL AND datetime(expires_at) > datetime('now')").bind(await tokenHash(token)).first();if(!row)return respond({error:'This reset link is invalid or has expired.'},400);const pass=await passwordHash(password);await env.DB.batch([env.DB.prepare("UPDATE users SET password_hash=?,password_salt=? WHERE id=?").bind(pass.hash,pass.salt,row.user_id),env.DB.prepare("UPDATE password_resets SET used_at=CURRENT_TIMESTAMP WHERE id=?").bind(row.id),env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(row.user_id),env.DB.prepare('DELETE FROM rate_limits WHERE key=?').bind('login-email:'+row.user_email)]);await audit(env,{id:row.user_id},'password_reset.completed','user',row.user_id,'');return respond({ok:true})}
+async function confirmPasswordReset(request,env){const body=await request.json(),token=String(body.token||''),password=String(body.password||'');if(await tooMany(env,request,'reset-confirm',10,900))return tooManyResponse();if(!token||password.length<10||password.length>200)return respond({error:'Use a valid reset link and a password of 10 to 200 characters.'},400);const row=await env.DB.prepare("SELECT password_resets.*,users.email user_email FROM password_resets JOIN users ON users.id=password_resets.user_id WHERE token_hash=? AND used_at IS NULL AND datetime(expires_at) > datetime('now')").bind(await tokenHash(token)).first();if(!row)return respond({error:'This reset link is invalid or has expired.'},400);const pass=await passwordHash(password);await env.DB.batch([env.DB.prepare("UPDATE users SET password_hash=?,password_salt=? WHERE id=?").bind(pass.hash,pass.salt,row.user_id),env.DB.prepare("UPDATE password_resets SET used_at=CURRENT_TIMESTAMP WHERE id=?").bind(row.id),env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(row.user_id),env.DB.prepare('DELETE FROM rate_limits WHERE key IN (?,?)').bind('login-email:'+row.user_email,'login-failed-email:'+normalEmail(row.user_email))]);await audit(env,{id:row.user_id},'password_reset.completed','user',row.user_id,'');return respond({ok:true})}
 async function tokenHash(value){const digest=await crypto.subtle.digest('SHA-256',encoder.encode(value));return base64(digest)}
 function passwordResetEmail(env,userId,to,link){return email(env,userId,'Reset your TroopCloud password','A request was made to reset your TroopCloud password. Use the button below within 30 minutes to choose a new password. This link can only be used once. If you did not request this reset, you can safely ignore this email.',to,'',{label:'Reset password',url:link})}
 
@@ -680,21 +708,21 @@ async function setup(request, env) {
 
 async function login(request, env) {
   const body=await request.json().catch(()=>({})),emailAddress=String(body.email||'').trim().toLowerCase().slice(0,254),password=String(body.password||'');
-  const failureState=await loginFailureSnapshot(env,request,emailAddress);
+  const failureState=await loginFailureSnapshot(env,request,emailAddress),keys=turnstileKeys(env);
   if(failureState.required){
-    const challenge=await validateTurnstile(env,request,body.turnstileToken);
-    if(!challenge.valid)return turnstileRequiredResponse(challenge.configured,String(env.TURNSTILE_SITE_KEY||''));
+    const verification=await validateTurnstile(request,body.turnstileToken,keys);
+    if(verification!=='verified')return turnstileRequiredResponse(keys,verification);
   }
   if(password.length>200){
     const next=await recordLoginFailure(env,request,emailAddress);
-    return next.required?turnstileRequiredResponse(Boolean(env.TURNSTILE_SECRET_KEY&&env.TURNSTILE_SITE_KEY),String(env.TURNSTILE_SITE_KEY||'')):respond({error:'Incorrect email or password.'},401);
+    return next.required?turnstileRequiredResponse(keys,failureState.required?'credentials':'required'):respond({error:'Incorrect email or password.'},401);
   }
   const user=await env.DB.prepare('SELECT * FROM users WHERE email=?').bind(emailAddress).first();
   // Unknown emails still pay the hashing cost so response time does not reveal which accounts exist.
   const matches=user?await passwordMatch(password,user.password_salt,user.password_hash):(await passwordHash(password,DUMMY_SALT),false);
   if(!matches){
     const next=await recordLoginFailure(env,request,emailAddress);
-    return next.required?turnstileRequiredResponse(Boolean(env.TURNSTILE_SECRET_KEY&&env.TURNSTILE_SITE_KEY),String(env.TURNSTILE_SITE_KEY||'')):respond({error:'Incorrect email or password.'},401);
+    return next.required?turnstileRequiredResponse(keys,failureState.required?'credentials':'required'):respond({error:'Incorrect email or password.'},401);
   }
   if(user.status==='pending')return respond({error:'Your registration is awaiting supervisor approval.'},403);
   if(user.status!=='active')return respond({error:'This account is unavailable.'},403);

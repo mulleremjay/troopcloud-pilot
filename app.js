@@ -106,7 +106,8 @@ async function mfaCodeFor(message){
 const installSurface=()=>/Windows|Macintosh|Linux/i.test(navigator.userAgent)?'desktop':'phone';
 function auth(){resetScroll();root.innerHTML=h(['<div class="auth-wrap"><div class="auth-brand auth-lockup"><i class="auth-cloud" aria-hidden="true"></i><div class="auth-brand-copy"><strong>troop<span>cloud</span></strong><p>THE EVENT CREW OPERATING SYSTEM</p></div></div><div class="auth-card"><span class="eyebrow">Welcome back</span><h1>Great teams make great events.</h1><p class="muted">Select your shifts, stay connected and build a reputation you can be proud of.</p><div class="tabs"><button class="active" id="signInTab">Sign in</button><button id="registerTab">Join TroopCloud</button></div><div id="authBody"></div><div class="divider"></div><button class="back" id="ownerSetup">Set up the first supervisor account</button></div><button class="install-link" id="installApp">⌄ Install TroopCloud on this ',installSurface(),'</button><p class="auth-foot">Built for people who make events happen. <button class="privacy-link" id="authPrivacyNotice" type="button">Privacy notice</button></p></div>']);requestAnimationFrame(resetScroll);loginForm();document.querySelector('#signInTab').onclick=loginForm;document.querySelector('#registerTab').onclick=registerForm;document.querySelector('#ownerSetup').onclick=setupForm;document.querySelector('#authPrivacyNotice').onclick=privacyNotice;bindInstall()}
 
-let loginTurnstileWidget=null,loginTurnstileLoader=null;
+const loginTurnstileWidgets=new WeakMap();
+let loginTurnstileLoader=null;
 function loadTurnstile(){
   if(window.turnstile)return Promise.resolve(window.turnstile);
   if(loginTurnstileLoader)return loginTurnstileLoader;
@@ -114,21 +115,65 @@ function loadTurnstile(){
   return loginTurnstileLoader;
 }
 async function showLoginTurnstile(form,siteKey){
-  const holder=form.querySelector('#loginTurnstile');if(!holder)return;
-  holder.hidden=false;form.dataset.turnstileToken='';
-  if(!siteKey){holder.textContent='Security verification is not configured. Please contact the TroopCloud Owner.';return}
+  const holder=form.querySelector('#loginTurnstile');
+  holder.hidden=false;
+  delete form.dataset.turnstileToken;
+  const widget=loginTurnstileWidgets.get(form);
+  if(!siteKey){
+    if(widget!==undefined)window.turnstile?.remove(widget);
+    loginTurnstileWidgets.delete(form);
+    holder.textContent='Security verification is unavailable. Please contact the TroopCloud Owner.';
+    return;
+  }
+  if(widget!==undefined){
+    window.turnstile.reset(widget);
+    return;
+  }
   holder.textContent='Loading security verification…';
   try{
-    const turnstile=await loadTurnstile();holder.replaceChildren();
-    loginTurnstileWidget=turnstile.render(holder,{sitekey:siteKey,callback:token=>{form.dataset.turnstileToken=token;notice('Security verification complete. You can sign in.');},'expired-callback':()=>{form.dataset.turnstileToken='';notice('Security verification expired. Complete it again.');},'error-callback':()=>{form.dataset.turnstileToken='';notice('Security verification could not be completed.');}});
-  }catch(error){holder.textContent='Security verification could not load. Check your connection and try again.'}
-}
-function resetLoginTurnstile(form){
-  form.dataset.turnstileToken='';
-  if(loginTurnstileWidget!==null&&window.turnstile?.reset)try{window.turnstile.reset(loginTurnstileWidget)}catch{}
+    const turnstile=await loadTurnstile();
+    if(!form.isConnected)return;
+    holder.replaceChildren();
+    const id=turnstile.render(holder,{
+      sitekey:siteKey,
+      callback:token=>{if(form.isConnected)form.dataset.turnstileToken=token},
+      'expired-callback':()=>{delete form.dataset.turnstileToken},
+      'error-callback':()=>{delete form.dataset.turnstileToken}
+    });
+    loginTurnstileWidgets.set(form,id);
+  }catch{
+    holder.textContent='Security verification could not load. Refresh to try again.';
+  }
 }
 
-function loginForm(){tabs('signInTab');document.querySelector('#authBody').innerHTML=h(['<form id="loginForm"><label class="field">Email address<input required type="email" name="email" autocomplete="email"></label><label class="field">Password<span class="password-entry"><input required type="password" name="password" autocomplete="current-password"><button type="button" class="password-visibility" id="showLoginPassword" aria-label="Show password" aria-pressed="false">◉</button></span></label><button class="action login-submit" id="loginSubmit"><span>Sign in</span><i aria-hidden="true"></i></button><div class="manage-block" id="loginTurnstile" hidden></div><button class="back" type="button" id="forgotPassword">Forgot password?</button><p class="muted">New staff register first, then wait for supervisor approval.</p></form>']);const form=document.querySelector('#loginForm'),submit=document.querySelector('#loginSubmit'),password=form.password;document.querySelector('#showLoginPassword').onclick=event=>{const show=password.type==='password';password.type=show?'text':'password';event.currentTarget.setAttribute('aria-label',show?'Hide password':'Show password');event.currentTarget.setAttribute('aria-pressed',String(show))};form.onsubmit=async e=>{e.preventDefault();if(submit.disabled)return;submit.disabled=true;submit.classList.add('is-loading');submit.setAttribute('aria-busy','true');try{let f=new FormData(form),endpoint=await pushEndpoint(),d=await api('/api/login','POST',{email:f.get('email'),password:f.get('password'),pushEndpoint:endpoint,turnstileToken:form.dataset.turnstileToken||''});state.user=d.user;notice('Login successful. Loading your dashboard…');await pause(140);await openDashboard();}catch(x){submit.disabled=false;submit.classList.remove('is-loading');submit.removeAttribute('aria-busy');if(x.turnstileRequired){if(loginTurnstileWidget!==null)resetLoginTurnstile(form);else await showLoginTurnstile(form,x.turnstileSiteKey)}notice(x.message)}};document.querySelector('#forgotPassword').onclick=passwordResetRequest}
+function loginForm(){tabs('signInTab');document.querySelector('#authBody').innerHTML=h(['<form id="loginForm"><label class="field">Email address<input required type="email" name="email" autocomplete="email"></label><label class="field">Password<span class="password-entry"><input required type="password" name="password" autocomplete="current-password"><button type="button" class="password-visibility" id="showLoginPassword" aria-label="Show password" aria-pressed="false">◉</button></span></label><button class="action login-submit" id="loginSubmit"><span>Sign in</span><i aria-hidden="true"></i></button><div class="manage-block" id="loginTurnstile" hidden></div><button class="back" type="button" id="forgotPassword">Forgot password?</button><p class="muted">New staff register first, then wait for supervisor approval.</p></form>']);const form=document.querySelector('#loginForm'),submit=document.querySelector('#loginSubmit'),password=form.password;document.querySelector('#showLoginPassword').onclick=event=>{const show=password.type==='password';password.type=show?'text':'password';event.currentTarget.setAttribute('aria-label',show?'Hide password':'Show password');event.currentTarget.setAttribute('aria-pressed',String(show))};form.onsubmit=async event=>{
+  event.preventDefault();
+  if(submit.disabled)return;
+  const fields=new FormData(form),turnstileToken=form.dataset.turnstileToken||'';
+  delete form.dataset.turnstileToken;
+  submit.disabled=true;
+  submit.classList.add('is-loading');
+  submit.setAttribute('aria-busy','true');
+  try{
+    const endpoint=await pushEndpoint();
+    const data=await api('/api/login','POST',{email:fields.get('email'),password:fields.get('password'),pushEndpoint:endpoint,turnstileToken});
+    state.user=data.user;
+    notice('Login successful. Loading your dashboard…');
+    await pause(140);
+    await openDashboard();
+  }catch(error){
+    notice(error.message);
+    if(error.turnstileRequired){
+      await showLoginTurnstile(form,error.turnstileSiteKey);
+    }else if(turnstileToken&&loginTurnstileWidgets.has(form)){
+      window.turnstile.reset(loginTurnstileWidgets.get(form));
+    }
+  }finally{
+    submit.disabled=false;
+    submit.classList.remove('is-loading');
+    submit.removeAttribute('aria-busy');
+  }
+};document.querySelector('#forgotPassword').onclick=passwordResetRequest}
 function registerForm(draft={}){tabs('registerTab');document.querySelector('#authBody').innerHTML=h(['<form id="registerForm"><label class="field">Name<input required name="name"></label><label class="field">Surname<input required name="surname"></label><label class="field">Mobile number<input required type="tel" name="mobile"></label><label class="field">Email address<input required type="email" name="email"></label><label class="field">Password<input required minlength="10" type="password" name="password" placeholder="At least 10 characters"></label><div class="register-privacy"><button type="button" class="privacy-link" id="registerPrivacyNotice">Read the TroopCloud Privacy Notice</button><label class="consent-check" for="privacyAccepted"><input required type="checkbox" id="privacyAccepted" name="privacyAccepted" value="yes"><span>I have read and understand the Privacy Notice and agree to the processing of my information for TroopCloud crew operations.</span></label></div><button class="action">Request staff access</button></form>']);const form=document.querySelector('#registerForm');['name','surname','mobile','email','password'].forEach(key=>{if(draft[key])form.elements[key].value=draft[key]});form.elements.privacyAccepted.checked=draft.privacyAccepted==='yes';document.querySelector('#registerPrivacyNotice').onclick=()=>privacyNotice({fromRegistration:true,draft:Object.fromEntries(new FormData(form))});form.onsubmit=async e=>{e.preventDefault();try{const f=new FormData(form);await api('/api/register','POST',Object.fromEntries(f));notice('Registration received. A supervisor will approve it.');loginForm()}catch(x){notice(x.message)}}}
 function setupForm(){document.querySelector('#authBody').innerHTML=h(['<form id="setupForm"><p class="muted">This is available only once. Use the bootstrap key saved as a Cloudflare secret.</p><label class="field">Name<input required name="name"></label><label class="field">Surname<input required name="surname"></label><label class="field">Mobile number<input required name="mobile"></label><label class="field">Email address<input required type="email" name="email"></label><label class="field">Password<span class="password-entry"><input required minlength="10" type="password" name="password"><button type="button" class="password-visibility" id="showSetupPassword" aria-label="Show password" aria-pressed="false">◉</button></span></label><label class="field">Bootstrap key<input required type="password" name="bootstrapKey"></label><button class="action">Create supervisor account</button></form>']);const setup=document.querySelector('#setupForm'),setupPassword=setup.password;document.querySelector('#showSetupPassword').onclick=event=>{const show=setupPassword.type==='password';setupPassword.type=show?'text':'password';event.currentTarget.setAttribute('aria-label',show?'Hide password':'Show password');event.currentTarget.setAttribute('aria-pressed',String(show))};setup.onsubmit=async e=>{e.preventDefault();try{let d=await api('/api/setup','POST',Object.fromEntries(new FormData(e.target)));notice(d.message);loginForm()}catch(x){notice(x.message)}}}
 function tabs(id){document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.id===id))}

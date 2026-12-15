@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { pbkdf2Sync } from 'node:crypto';
+import worker from '../worker.js';
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep, extname } from 'node:path';
@@ -19,6 +21,44 @@ const shifts=[
 ];
 const profile={id:91,name:'Sam',surname:'Supervisor',profile_completed:true,region:'Cape Town'};
 const unexpectedApi=[],notFound=[];
+const testEmail='turnstile@example.invalid',testPassword='correct test password';
+const salt=Buffer.alloc(16,1),loginUser={
+  ...user,email:testEmail,password_salt:salt.toString('base64'),
+  password_hash:pbkdf2Sync(testPassword,salt,100000,32,'sha256').toString('base64')
+};
+let rateLimitsCleared=false,sessionsCreated=0;
+const tokenAttempts=[];
+const loginEnv={
+  TURNSTILE_SITE_KEY:' test-site-key ',TURNSTILE_SECRET_KEY:' test-secret-key ',
+  DB:{prepare(sql){return {bind(...params){return {
+    async all(){
+      if(sql.startsWith('SELECT key,hits,expires'))return {results:rateLimitsCleared?[]:[
+        {key:'login-failed-email:'+testEmail,hits:5,expires:Date.now()/1000+600}
+      ]};
+      if(sql.startsWith('INSERT INTO rate_limits'))return {results:[{hits:6}]};
+      throw new Error('Unexpected test SELECT: '+sql);
+    },
+    async first(){
+      if(sql.startsWith('SELECT * FROM users')&&params[0]===testEmail)return loginUser;
+      throw new Error('Unexpected test user query: '+sql);
+    },
+    async run(){
+      if(sql.startsWith('DELETE FROM rate_limits')){rateLimitsCleared=true;return;}
+      if(sql.startsWith('INSERT INTO sessions')){sessionsCreated++;return;}
+      throw new Error('Unexpected test write: '+sql);
+    }
+  };}};}}
+};
+const originalFetch=globalThis.fetch;
+globalThis.fetch=async(input,options)=>{
+  if(input!=='https://challenges.cloudflare.com/turnstile/v0/siteverify')return originalFetch(input,options);
+  assert.equal(options.body.get('secret'),'test-secret-key');
+  const token=options.body.get('response');
+  tokenAttempts.push(token);
+  if(token==='challenge-1')return Response.json({success:false,'error-codes':['timeout-or-duplicate']});
+  assert.match(token,/^challenge-[23]$/);
+  return Response.json({success:true,hostname:'127.0.0.1'});
+};
 const mime={'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.html':'text/html; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.webmanifest':'application/manifest+json'};
 const json=(response,payload,status=200)=>{response.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});response.end(JSON.stringify(payload));};
 const photo='<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#071d49"/></svg>';
@@ -26,6 +66,14 @@ const photo='<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rec
 const server=createServer(async(request,response)=>{
   const url=new URL(request.url||'/', 'http://localhost');
   if(url.pathname.startsWith('/api/')){
+    if(url.pathname==='/api/login'){
+      const chunks=[];
+      for await(const chunk of request)chunks.push(chunk);
+      const result=await worker.fetch(new Request('http://127.0.0.1/api/login',{
+        method:'POST',body:Buffer.concat(chunks)
+      }),loginEnv,{});
+      return json(response,await result.json(),result.status);
+    }
     if(url.pathname==='/api/me')return json(response,{user});
     if(url.pathname==='/api/profile')return json(response,{profile,shifts,rating:{attendance:4.8,readiness:4.7,service:4.9},recognition:2,supervisorFeedback:{average:4.6,responses:7}});
     if(url.pathname==='/api/events')return json(response,{events});
@@ -77,11 +125,56 @@ try{
   await page.locator('.supervisor-profile-dashboard').waitFor();
   assert.match(await page.locator('.supervisor-feedback-summary').textContent()||'',/Leadership rating/);
 
+  const signIn=await browser.newPage();
+  signIn.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
+  await signIn.route('**/api/me',route=>route.fulfill({status:401,json:{error:'Please sign in.'}}));
+  await signIn.addInitScript(()=>{
+    let sequence=0,updateToken;
+    window.turnstile={
+      render(holder,{sitekey,callback}){
+        if(sitekey!=='test-site-key')throw new Error('Unexpected site key');
+        updateToken=()=>{
+          const token='challenge-'+ ++sequence;
+          holder.textContent=token;
+          callback(token);
+        };
+        updateToken();
+        return 'test-widget';
+      },
+      reset(){updateToken();},
+      remove(){}
+    };
+  });
+  await signIn.goto(origin+'/index.html');
+  await signIn.locator('#loginForm input[name="email"]').fill(testEmail);
+  const password=signIn.locator('#loginForm input[name="password"]');
+  const submit=signIn.locator('#loginSubmit');
+  const challenge=text=>signIn.locator('#loginTurnstile').filter({hasText:text});
+  await password.fill('wrong test password');
+  await submit.click();
+  await challenge('challenge-1').waitFor();
+
+  await submit.click();
+  await challenge('challenge-2').waitFor();
+  await signIn.locator('#notice').filter({hasText:'Cloudflare did not accept the verification.'}).waitFor();
+
+  await submit.click();
+  await challenge('challenge-3').waitFor();
+  await signIn.locator('#notice').filter({hasText:'Incorrect email or password.'}).waitFor();
+
+  await password.fill(testPassword);
+  await submit.click();
+  await signIn.locator('.event-list').waitFor();
+  assert.deepEqual(tokenAttempts,['challenge-1','challenge-2','challenge-3']);
+  assert.equal(sessionsCreated,1);
+  assert.equal(rateLimitsCleared,true);
+
   await page.waitForTimeout(100);
   assert.deepEqual(unexpectedApi,[], 'unexpected API requests');
   assert.deepEqual(notFound,[], 'same-origin resources returned 404');
   console.log('Browser smoke test passed with zero same-origin 404 responses.');
 }finally{
+  globalThis.fetch=originalFetch;
   await browser?.close();
   await new Promise(resolveClose=>server.close(resolveClose));
 }

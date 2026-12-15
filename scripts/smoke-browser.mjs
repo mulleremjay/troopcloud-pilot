@@ -11,7 +11,7 @@ const root=resolve(join(fileURLToPath(new URL('.',import.meta.url)),'..'));
 const publicDir=join(root,'public');
 const user={id:91,name:'Sam',surname:'Supervisor',role:'supervisor',tier:3,status:'active'};
 const events=[
-  {id:1,title:'Open board event',startsAt:'2027-01-15T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'open',roles:[{id:11,title:'Guest services',tier:1,capacity:3,assigned:0}]},
+  {id:1,title:'Open board event',startsAt:'2027-01-15T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'open',roles:[{id:11,title:'Guest services',tier:1,capacity:3,assigned:0},{id:14,title:'Box office',tier:4,capacity:1,assigned:0}]},
   {id:2,title:'Cancelled board event',startsAt:'2027-01-16T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'cancelled',roles:[{id:12,title:'Guest services',tier:1,capacity:3,assigned:0}]},
   {id:3,title:'Completed board event',startsAt:'2027-01-17T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'completed',roles:[{id:13,title:'Guest services',tier:1,capacity:3,assigned:0}]}
 ];
@@ -136,6 +136,18 @@ try{
   assert.match(board||'',/Open board event/);
   assert.doesNotMatch(board||'',/Cancelled board event|Completed board event/);
 
+  await page.locator('#createEvent').click();
+  const roleTier=page.locator('#eventForm select[name="roleTier"]');
+  await roleTier.waitFor();
+  assert.deepEqual(await roleTier.locator('option').allTextContents(),[
+    'Tier 1 · Runner / Clearing Agent',
+    'Tier 2 · Seasoned Runner / Clearing Agent',
+    'Tier 3 · Box Office Trooper',
+    'Tier 4 · Box Office Lead'
+  ]);
+  await page.locator('#back').click();
+  await page.locator('.event-list').waitFor();
+
   await page.setExtraHTTPHeaders({'x-smoke-viewer':'supervisor'});
   await page.locator('[data-view="shifts"]').click();
   await page.getByRole('button',{name:'Today',exact:true}).click();
@@ -224,7 +236,15 @@ try{
   staffPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
   await staffPage.route('**/api/me',route=>route.fulfill({json:{user:staffUser}}));
   await staffPage.goto(origin+'/index.html');
+  await staffPage.getByRole('button',{name:'Needs Tier 4 · Box Office Lead',exact:true}).click();
+  const tierDialog=staffPage.getByRole('dialog',{name:'Tier 4 · Box Office Lead'});
+  await tierDialog.getByText(/Handles escalations and complex issues/).waitFor();
+  await tierDialog.getByRole('button',{name:'Close',exact:true}).click();
   await staffPage.getByRole('button',{name:'View profile',exact:true}).click();
+  await staffPage.getByRole('heading',{name:'Your tier: Tier 1 · Runner / Clearing Agent',exact:true}).waitFor();
+  const tierGuide=staffPage.locator('.form-section').filter({has:staffPage.getByRole('heading',{name:'How tiers work',exact:true})});
+  assert.equal(await tierGuide.locator('li').count(),4);
+  await tierGuide.getByText('Tier 4 · Box Office Lead',{exact:true}).waitFor();
   const documentsButton=staffPage.getByRole('button',{name:'Manage bank confirmation',exact:true});
   await documentsButton.waitFor();
   assert.equal(documentReads,0,'opening either profile must not fetch documents');

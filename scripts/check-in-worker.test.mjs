@@ -10,32 +10,34 @@ const sessionToken = 'test-check-in-session';
 const eventId = 100;
 const userId = 1;
 
-function fixture(t, { latitude = null, longitude = null, radius = null } = {}) {
+function fixture(t, {
+  latitude=null,longitude=null,radius=null,staffTier=1,roleTier=1,confirmed=true,startsInMs=0
+} = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec(schema);
-  db.prepare(`INSERT INTO users (id,name,surname,mobile,email,password_hash,password_salt,role,status)
-    VALUES (1,'Test','Crew','0000000000','crew@example.invalid','unused','unused','staff','active')`).run();
+  db.prepare(`INSERT INTO users (id,name,surname,mobile,email,password_hash,password_salt,role,status,tier)
+    VALUES (?,'Test','Crew','0000000000','crew@example.invalid','unused','unused','staff','active',?)`).run(userId,staffTier);
   const hash = createHash('sha256').update(sessionToken).digest('base64');
   db.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)')
     .run(hash,userId,new Date(Date.now()+3600000).toISOString());
   const now = new Date().toISOString();
+  const startsAt = new Date(Date.now()+startsInMs).toISOString();
   db.prepare(`INSERT INTO events (id,title,venue,starts_at,call_time,checkin_lat,checkin_lng,checkin_radius_m)
-    VALUES (?,'Check-in test','Venue',?,?,?,?,?)`).run(eventId,now,now,latitude,longitude,radius);
-  db.prepare("INSERT INTO event_roles (id,event_id,title,tier,capacity) VALUES (100,?,'Crew',1,4)").run(eventId);
-  db.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,100,?,'confirmed')").run(eventId,userId);
+    VALUES (?,'Check-in test','Venue',?,?,?,?,?)`).run(eventId,startsAt,now,latitude,longitude,radius);
+  db.prepare("INSERT INTO event_roles (id,event_id,title,tier,capacity) VALUES (100,?,'Crew',?,4)").run(eventId,roleTier);
+  if(confirmed){
+    db.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,100,?,'confirmed')").run(eventId,userId);
+  }
 
   const env = { DB: { prepare(sql) {
     const statement = db.prepare(sql);
-    return {
-      bind(...values) {
-        return {
-          first: async () => statement.get(...values) ?? null,
-          all: async () => ({ results: statement.all(...values) }),
-          run: async () => ({ meta: statement.run(...values) })
-        };
-      }
-    };
+    const bind=(...values)=>({
+      first:async()=>statement.get(...values)??null,
+      all:async()=>({results:statement.all(...values)}),
+      run:async()=>({meta:statement.run(...values)})
+    });
+    return {...bind(),bind};
   } } };
   const request = (suffix = '', body) => worker.fetch(new Request('https://troopcloud.test/api/events/'+eventId+suffix, {
     method: body ? 'POST' : 'GET',
@@ -67,4 +69,20 @@ test('confirmed staff are refused outside the configured check-in radius', async
   assert.equal(response.status,403);
   assert.match((await response.json()).error,/outside the event check-in area/);
   assert.equal(db.prepare('SELECT 1 FROM attendance WHERE event_id=? AND user_id=?').get(eventId,userId),undefined);
+});
+
+test('Tier 3 staff cannot request a Tier 4 role', async t => {
+  const {db,request}=fixture(t,{staffTier:3,roleTier:4,confirmed:false,startsInMs:3600000});
+  const response=await request('/join',{roleId:100});
+  assert.equal(response.status,403);
+  assert.match((await response.json()).error,/requires Tier 4/);
+  assert.equal(db.prepare('SELECT status FROM shift_assignments WHERE event_id=? AND user_id=?').get(eventId,userId),undefined);
+});
+
+test('Tier 4 staff can request a Tier 4 role', async t => {
+  const {db,request}=fixture(t,{staffTier:4,roleTier:4,confirmed:false,startsInMs:3600000});
+  const response=await request('/join',{roleId:100});
+  assert.equal(response.status,200);
+  assert.equal((await response.json()).ok,true);
+  assert.equal(db.prepare('SELECT status FROM shift_assignments WHERE event_id=? AND user_id=?').get(eventId,userId)?.status,'requested');
 });

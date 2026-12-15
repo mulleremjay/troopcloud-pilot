@@ -29,7 +29,7 @@
     const current=String(event?.myStatus||'').toLowerCase();
     const tier=Number(role?.querySelector('strong')?.textContent.match(/Tier\s+(\d+)/)?.[1]||0);
     const places=role?.querySelector('small')?.textContent.match(/(\d+) of (\d+) places open/);
-    let reason=current==='requested'?'Request pending':current==='confirmed'?'You’re confirmed':current==='cancelled'?'Event unavailable':tier>Number(state?.user?.tier||0)?'Needs Tier '+tier:places&&Number(places[1])===0?'Role full':'Unavailable';
+    let reason=current==='requested'?'Request pending':current==='confirmed'?'You’re confirmed':current==='cancelled'?'Event unavailable':tier>Number(state?.user?.tier||0)?'Needs '+tierLabel(tier):places&&Number(places[1])===0?'Role full':'Unavailable';
     let label=role?.querySelector('.tc-role-why');
     if(!label&&role){label=document.createElement('small');label.className='tc-role-why';button.insertAdjacentElement('beforebegin',label)}
     if(label)label.textContent=reason;

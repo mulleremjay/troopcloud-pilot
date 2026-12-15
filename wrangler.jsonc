@@ -3,6 +3,7 @@
   "name": "troopcloud-pilot",
   "keep_vars": true,
   "main": "worker.js",
+  "placement": { "mode": "smart" },
   "compatibility_date": "2026-10-12",
   "compatibility_flags": ["nodejs_compat"],
   "assets": { "directory": "./public", "binding": "ASSETS" },

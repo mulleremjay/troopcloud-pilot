@@ -236,13 +236,13 @@ try{
   staffPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
   await staffPage.route('**/api/me',route=>route.fulfill({json:{user:staffUser}}));
   await staffPage.goto(origin+'/index.html');
-  const longTierButton=staffPage.getByRole('button',{
-    name:'Needs Tier 2 · Seasoned Runner / Clearing Agent',exact:true
+  const tierTwoButton=staffPage.getByRole('button',{
+    name:'Needs Tier 2',exact:true
   });
-  await longTierButton.waitFor();
+  await tierTwoButton.waitFor();
   for(const width of [430,320]){
     await staffPage.setViewportSize({width,height:932});
-    const layout=await longTierButton.evaluate(button=>{
+    const layout=await tierTwoButton.evaluate(button=>{
       const role=button.closest('.role');
       const title=role.querySelector('strong').getBoundingClientRect();
       const availability=role.querySelector('small').getBoundingClientRect();
@@ -256,12 +256,12 @@ try{
     assert.ok(layout.actionRight<=layout.cardRight+1,'the tier action should fit inside the card at '+width+'px');
   }
   await staffPage.setViewportSize({width:430,height:932});
-  await longTierButton.click();
+  await tierTwoButton.click();
   const longTierDialog=staffPage.getByRole('dialog',{name:'Tier 2 · Seasoned Runner / Clearing Agent'});
   await longTierDialog.getByText(/minimal direction/).waitFor();
   await longTierDialog.getByRole('button',{name:'Close',exact:true}).click();
 
-  await staffPage.getByRole('button',{name:'Needs Tier 4 · Box Office Lead',exact:true}).click();
+  await staffPage.getByRole('button',{name:'Needs Tier 4',exact:true}).click();
   const tierDialog=staffPage.getByRole('dialog',{name:'Tier 4 · Box Office Lead'});
   await tierDialog.getByText(/Handles escalations and complex issues/).waitFor();
   await tierDialog.getByRole('button',{name:'Close',exact:true}).click();

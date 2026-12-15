@@ -7,7 +7,7 @@ function eventCard(e){const date=new Date(e.startsAt),roles=e.roles.map(r=>{
   const needsTier=!assignmentStatus&&state.user.role==='staff'&&Number(state.user.tier)<Number(r.tier);
   const reason=assignmentStatus?(assignmentStatus==='requested'?'Request pending':assignmentStatus==='confirmed'?'Already confirmed':'Request unavailable'):r.assigned>=r.capacity?'Role full':'';
   const action=needsTier?
-    '<button type="button" class="action outline" data-role-tier-info="'+Number(r.tier)+'">Needs '+esc(tierLabel(r.tier))+'</button>':
+    '<button type="button" class="action outline" data-role-tier-info="'+Number(r.tier)+'">Needs Tier '+Number(r.tier)+'</button>':
     '<button class="action" '+(reason?'disabled ':'')+'aria-label="'+esc(reason||'Request '+r.title)+'" title="'+esc(reason||'Request this role')+'" data-join="'+r.id+'" data-event="'+e.id+'">'+esc(reason||'Request')+'</button>';
   const details='<strong>'+esc(r.title)+' · '+esc(tierLabel(r.tier))+'</strong><small>'+
     Math.max(0,r.capacity-r.assigned)+' of '+r.capacity+' places open</small>';

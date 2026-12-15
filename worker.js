@@ -48,6 +48,7 @@ async function serveAsset(request, env) {
   const shell=url.pathname==='/'||url.pathname==='/index.html'||url.pathname==='/sw.js'||url.pathname==='/manifest.webmanifest';
   headers.set('Cache-Control',shell?'no-store, max-age=0, must-revalidate':url.searchParams.has('r')?'public, max-age=31536000, immutable':'no-cache, max-age=0, must-revalidate');
   headers.set('X-Content-Type-Options','nosniff');
+  headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self' 'sha256-QQn5Twud7KVdI3ISLhkVEv1ood0bms2W3vBDfqQ5zhw=' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src https://www.google.com https://challenges.cloudflare.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   headers.set('X-Frame-Options','DENY');
   headers.set('Referrer-Policy','strict-origin-when-cross-origin');
   headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=(self), payment=()');

@@ -284,7 +284,7 @@ async function recentNotifications(env,user){
 }
 
 function pushReady(env){return Boolean(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY&&env.VAPID_SUBJECT)}
-async function pushStatus(async function pushStatus(env,user){
+async function pushStatus(env,user){
   
   const [subscribed,preference]=await Promise.all([env.DB.prepare('SELECT id FROM push_subscriptions WHERE user_id=? LIMIT 1').bind(user.id).first(),env.DB.prepare('SELECT enabled FROM push_preferences WHERE user_id=?').bind(user.id).first()]);
   return respond({configured:pushReady(env),publicKey:pushReady(env)?env.VAPID_PUBLIC_KEY:null,subscribed:Boolean(subscribed),preferenceEnabled:Boolean(preference?.enabled)});
@@ -400,7 +400,7 @@ async function pushEligibleStaff(env,eventId,title,body){
   return defer(pushMany(env,staff.results.map(user=>user.id),title,body,'/'));
 }
 
-async function purgeCompletedEventChat(async function purgeCompletedEventChat(env){
+async function purgeCompletedEventChat(env){
   const rows=await env.DB.prepare("SELECT m.id,m.image_key FROM event_messages m JOIN events e ON e.id=m.event_id WHERE e.status='completed' AND EXISTS (SELECT 1 FROM audit_log a WHERE a.action='event.completed' AND a.target_type='event' AND a.target_id=e.id AND datetime(a.created_at)<datetime('now','-30 days')) ORDER BY m.id LIMIT 250").all();
   const removable=[];
   for(const message of rows.results||[]){

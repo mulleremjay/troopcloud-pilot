@@ -34,7 +34,19 @@ INSERT OR IGNORE INTO event_roles (id,event_id,title,tier,capacity) VALUES (1,1,
 
 CREATE TABLE IF NOT EXISTS event_action_locks (event_id INTEGER NOT NULL,action TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY (event_id, action));
 CREATE TABLE IF NOT EXISTS push_subscriptions (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,endpoint TEXT NOT NULL UNIQUE,p256dh TEXT NOT NULL,auth TEXT NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS push_preferences (user_id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS push_preferences (user_id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS user_mfa (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,secret_ciphertext TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),enrolled_at TEXT,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS mfa_recovery_codes (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,code_hash TEXT NOT NULL,used_at TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(user_id,code_hash));
 CREATE INDEX IF NOT EXISTS idx_mfa_recovery_codes_user ON mfa_recovery_codes(user_id,used_at);
+
+CREATE INDEX IF NOT EXISTS idx_shift_assignments_role_status ON shift_assignments(role_id,status);
+CREATE INDEX IF NOT EXISTS idx_shift_assignments_user_status ON shift_assignments(user_id,status);
+CREATE INDEX IF NOT EXISTS idx_shift_assignments_event_status ON shift_assignments(event_id,status);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_notification_log_user_id ON notification_log(user_id,id);
+CREATE INDEX IF NOT EXISTS idx_attendance_user ON attendance(user_id);
+CREATE INDEX IF NOT EXISTS idx_event_roles_event ON event_roles(event_id);
+CREATE INDEX IF NOT EXISTS idx_events_status_starts ON events(status,starts_at);
+CREATE INDEX IF NOT EXISTS idx_events_supervisor ON events(supervisor_id);
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id);

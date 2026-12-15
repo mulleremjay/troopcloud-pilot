@@ -26,7 +26,14 @@ Cloudflare bindings (`wrangler.jsonc`): D1 `DB`, R2 `DOCUMENTS`, Durable Object 
    npx wrangler d1 execute troopcloud-pilot --remote --file=schema.sql
    ```
 
-   **Existing database:** do not rerun `schema.sql`. Apply only the migration file(s) that have not already been applied.
+   **Existing database:** do not rerun `schema.sql`. Before applying any numbered migration, create a remote D1 export and retain it outside Git:
+
+   ```
+   npx wrangler d1 export troopcloud-pilot --remote --output=backups/troopcloud-before-migrations.sql
+   npx wrangler d1 migrations apply troopcloud-pilot --remote
+   ```
+
+   Apply the matching Worker release only after the migration succeeds. See `migrations/README.md`.
 
 4. Add secrets with `npx wrangler secret put NAME`:
    - `BOOTSTRAP_KEY`, `SUPERVISOR_EMAIL`

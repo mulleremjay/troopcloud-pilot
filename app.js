@@ -306,7 +306,86 @@ function offlineShiftView(cache){const shifts=(cache.shifts||[]).filter(s=>s.ass
 function injectRefreshControl(){const offline=document.querySelector('#offlineSignOut');if(offline&&!document.querySelector('#offlineRefresh')){offline.insertAdjacentHTML('beforebegin','<button class="action" id="offlineRefresh">Refresh live data</button>');document.querySelector('#offlineRefresh').onclick=()=>{if(!navigator.onLine){notice('Still offline. Your saved shift details are shown above.');return}location.reload()};return}const actions=document.querySelector('.header-actions');if(!actions||document.querySelector('#refreshLive'))return;actions.insertAdjacentHTML('afterbegin','<button class="install-mini" id="refreshLive" title="Refresh live staffing data">Refresh</button>');document.querySelector('#refreshLive').onclick=()=>{if(!navigator.onLine){notice('You are offline. Live data cannot be refreshed yet.');return}location.reload()}}
 function upgradeNotificationTab(){const button=document.querySelector('.bottom button[data-view="about"]');if(!button||button.dataset.upgraded)return;button.dataset.upgraded='true';button.dataset.view='notifications';button.classList.toggle('active',state.view==='notifications');button.setAttribute('aria-label','Notifications');button.innerHTML='<span class="nav-cloud" aria-hidden="true"></span><small>Updates</small>';button.onclick=notificationCentre}
 function upgradeNavigationIcons(){const icons={home:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1V10Z"/></svg>',shifts:'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12h18M10 12v2h4v-2"/></svg>',supervisor:'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 9h18M8 15l2.3 2.3L16 12"/></svg>',notifications:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M8.2 15.4C6.8 14.3 6 12.6 6 10.7a6 6 0 1 1 12 0c0 1.9-.8 3.6-2.2 4.7-.6.5-.8 1.1-.8 1.6H9c0-.5-.2-1.1-.8-1.6Z"/><path d="M12 1v2M3.6 4.6 5 6M20.4 4.6 19 6"/></svg>'};document.querySelectorAll('.bottom button[data-view]').forEach(button=>{if(button.dataset.iconUpgraded)return;const icon=icons[button.dataset.view];if(!icon)return;button.dataset.iconUpgraded='true';const label=button.dataset.view==='home'?'Home':button.dataset.view==='shifts'?'My shifts':button.dataset.view==='supervisor'?'Manage':'Updates';button.innerHTML='<span class="nav-icon">'+icon+'</span><small>'+label+'</small>'})}
-async function notificationCentre(){try{state.view='notifications';const d=await api('/api/notifications'),safe=v=>String(v||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const items=(d.notifications||[]).map(n=>'<article class="notification-item"><span class="notification-cloud" aria-hidden="true"></span><div><b>'+safe(n.subject)+'</b><p>'+safe(n.body)+'</p><small>'+new Date(n.created_at+'Z').toLocaleString('en-ZA',{dateStyle:'medium',timeStyle:'short'})+'</small></div></article>').join('')||'<p class="muted">You have no recent notifications yet.</p>';shell('<section class="form-page notification-page"><div class="form-head"><span class="eyebrow">TROOPCLOUD UPDATES</span><h1>Notifications</h1><p>Your three latest staffing updates appear here.</p></div><section class="form-section notification-list">'+items+'</section></section>')}catch(x){notice(x.message)}}
+function openNotification(target={}){
+  const eventId=Number(target.eventId),hasEvent=Number.isSafeInteger(eventId)&&eventId>0;
+  switch(target.view){
+    case 'event': if(hasEvent)return eventDetails(eventId);break;
+    case 'chat': if(hasEvent)return eventChat(eventId);break;
+    case 'roster': if(hasEvent&&state.user.role==='supervisor')return showRoster(eventId);break;
+    case 'manage': if(state.user.role==='supervisor')return supervisor();break;
+    case 'operations': if(state.user.role==='supervisor')return operationsCentre();break;
+    case 'documents': return documentManager();
+    case 'profile': return profileDashboard();
+    case 'home': return home();
+  }
+  return myShifts();
+}
+
+function notificationCentre(){
+  state.view='notifications';
+  shell('<section class="form-page notification-page"><div class="form-head"><h1>Notifications</h1></div>'+
+    '<label class="notification-filter">Show notifications<select id="notificationMode"><option value="recent">Recent</option><option value="all">All</option></select></label>'+
+    '<section class="form-section notification-list" aria-label="Notification history" tabindex="0"><div id="notificationItems"></div>'+
+    '<p class="muted notification-status" role="status" hidden></p><button class="action outline notification-more" type="button" hidden>Load older notifications</button></section></section>');
+  const page=document.querySelector('.notification-page'),mode=page.querySelector('#notificationMode'),list=page.querySelector('.notification-list'),
+    items=page.querySelector('#notificationItems'),status=page.querySelector('.notification-status'),more=page.querySelector('.notification-more');
+  const targets=new Map();
+  let nextBefore=null,loading=false,request=0,retry=false;
+  function setStatus(message){
+    status.textContent=message;
+    status.hidden=!message;
+  }
+  async function loadNotifications(reset){
+    if(!reset&&(loading||!nextBefore))return;
+    const requestId=++request;
+    if(reset){
+      targets.clear();
+      items.replaceChildren();
+      list.scrollTop=0;
+      nextBefore=null;
+    }
+    loading=true;
+    retry=false;
+    more.hidden=true;
+    setStatus('Loading notifications…');
+    try{
+      const cursor=nextBefore?'&before='+encodeURIComponent(nextBefore):'';
+      const data=await api('/api/notifications?mode='+mode.value+cursor);
+      if(!page.isConnected||requestId!==request)return;
+      for(const item of data.notifications||[]){
+        const id=Number(item.id);
+        targets.set(id,item.target);
+        const time=String(item.created_at||'').replace(' ','T'),date=new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(time)?time:time+'Z');
+        const when=Number.isNaN(date.getTime())?'':date.toLocaleString('en-ZA',{dateStyle:'medium',timeStyle:'short',timeZone:'Africa/Johannesburg'});
+        items.insertAdjacentHTML('beforeend','<button class="notification-item" type="button" data-notification-id="'+id+'">'+
+          '<span class="notification-cloud" aria-hidden="true"></span><span class="notification-copy"><b>'+esc(item.subject)+'</b><span class="notification-body">'+esc(item.body)+'</span><small>'+esc(when)+'</small></span></button>');
+      }
+      nextBefore=mode.value==='all'?data.nextBefore:null;
+      setStatus(items.childElementCount?'':'You have no notifications yet.');
+      more.textContent='Load older notifications';
+      more.hidden=!nextBefore;
+    }catch(error){
+      if(!page.isConnected||requestId!==request)return;
+      retry=true;
+      setStatus(error.message);
+      more.textContent='Try again';
+      more.hidden=false;
+    }finally{
+      if(requestId===request)loading=false;
+    }
+  }
+
+  mode.onchange=()=>loadNotifications(true);
+  more.onclick=()=>loadNotifications(!nextBefore);
+  list.addEventListener('scroll',()=>{
+    if(!loading&&!retry&&nextBefore&&list.scrollHeight-list.scrollTop-list.clientHeight<100)loadNotifications(false);
+  },{passive:true});
+  items.addEventListener('click',event=>{
+    const button=event.target.closest('[data-notification-id]');
+    if(button)openNotification(targets.get(Number(button.dataset.notificationId)));
+  });
+  return loadNotifications(true);
+}
 function normalizeSupervisorProfile(){if(state.user?.role!=='supervisor')return;const heading=[...document.querySelectorAll('.form-head h1')].find(x=>x.textContent.trim()==='My profile');const subtitle=heading?.parentElement.querySelector('p');if(subtitle)subtitle.textContent=state.user.name+' '+state.user.surname+' · Supervisor Level'}
 async function availabilityManagerView(){try{const d=await api('/api/availability'),saved=new Map(d.availability.map(x=>[x.day_of_week,x])),names=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];shell('<button class="back" id="back">← Back</button><section class="form-page"><div class="form-head"><h1>My availability</h1><p>Keep this current so supervisors can choose reliable replacement staff quickly.</p></div><form class="form-section" id="availabilityForm">'+names.map((name,day)=>{let v=saved.get(day);return '<label class="check"><input type="checkbox" name="day" value="'+day+'" '+(!v||v.available?'checked':'')+'><span><b>'+name+'</b><small> Available for event work</small></span></label>'}).join('')+'<button class="action">Save availability</button></form></section>');document.querySelector('#back').onclick=home;document.querySelector('#availabilityForm').onsubmit=async e=>{e.preventDefault();const selected=new Set([...new FormData(e.target).getAll('day')].map(Number));try{await api('/api/availability','POST',{days:names.map((_,day)=>({day,available:selected.has(day)}))});notice('Availability saved.')}catch(x){notice(x.message)}}}catch(x){notice(x.message)}}
 const profileDocumentStatus=new WeakMap();

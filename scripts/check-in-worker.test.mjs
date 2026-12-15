@@ -106,3 +106,46 @@ test('shift and calendar cards advertise only event images the staff member can 
   db.prepare("UPDATE shift_assignments SET status='requested' WHERE event_id=? AND user_id=?").run(eventId,userId);
   await checkImages(false);
 });
+
+test('notifications show the latest 20 and page through all history for the signed-in person', async t => {
+  const {db,request}=fixture(t);
+  const insert=db.prepare("INSERT INTO notification_log (user_id,channel,subject,body) VALUES (?,'email',?,'Test notification')");
+  for(let i=1;i<=55;i++)insert.run(userId,'Notice '+i);
+  db.prepare("INSERT INTO users (id,name,surname,mobile,email,password_hash,password_salt) VALUES (2,'Other','Staff','0000000001','other@example.invalid','unused','unused')").run();
+  insert.run(2,'Another account’s notification');
+
+  const recent=await (await request('/api/notifications?mode=recent')).json();
+  assert.equal(recent.nextBefore,null);
+  assert.deepEqual(recent.notifications.map(item=>item.subject),Array.from({length:20},(_,i)=>'Notice '+(55-i)));
+
+  const first=await (await request('/api/notifications?mode=all')).json();
+  assert.equal(first.notifications.length,50);
+  assert.equal(first.nextBefore,first.notifications.at(-1).id);
+  insert.run(userId,'New notification after first page');
+  const rest=await (await request('/api/notifications?mode=all&before='+first.nextBefore)).json();
+  assert.deepEqual(rest.notifications.map(item=>item.subject),['Notice 5','Notice 4','Notice 3','Notice 2','Notice 1']);
+  assert.equal(rest.nextBefore,null);
+  assert.equal((await request('/api/notifications?mode=all&before=abc')).status,400);
+});
+
+test('notification links respect event access and handle legacy titles and renamed events', async t => {
+  const {db,request}=fixture(t);
+  const insert=db.prepare("INSERT INTO notification_log (user_id,channel,subject,body) VALUES (?,'email',?,?)");
+  const add=(subject,body)=>insert.run(userId,subject,body);
+  add('Shift confirmed: Check-in test','A legacy notification');
+  add('New shift request: Check-in test','Staff cannot open a roster');
+  add('New crew message: Check-in test','A crew message');
+  add('You were muted in Check-in test','A moderation update');
+  add('Your bank confirmation was accessed','A document update');
+  add('Shift confirmed: Previous name',JSON.stringify({eventId,text:'An event renamed after sending'}));
+  const {notifications}=await (await request('/api/notifications')).json();
+  assert.deepEqual(notifications.map(item=>item.target),[
+    {view:'event',eventId},{view:'documents'},{view:'chat',eventId},{view:'chat',eventId},{view:'shifts'},{view:'event',eventId}
+  ]);
+  assert.equal(notifications[0].body,'An event renamed after sending');
+
+  db.prepare("UPDATE shift_assignments SET status='cancelled' WHERE event_id=? AND user_id=?").run(eventId,userId);
+  db.prepare("UPDATE events SET status='closed' WHERE id=?").run(eventId);
+  const after=await (await request('/api/notifications')).json();
+  assert.deepEqual(after.notifications.map(item=>item.target.view),['shifts','documents','shifts','shifts','shifts','shifts']);
+});

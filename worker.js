@@ -80,7 +80,7 @@ async function api(request, env, url, ctx) {
   if (method === 'POST' && path === '/api/mfa/setup') return beginMfaSetup(env,user);
   if (method === 'POST' && path === '/api/mfa/confirm') return confirmMfaSetup(request,env,user);
   if (method === 'POST' && path === '/api/mfa/recovery-codes') return regenerateMfaRecoveryCodes(request,env,user);
-  if (method === 'GET' && path === '/api/notifications') return recentNotifications(env, user);
+  if (method === 'GET' && path === '/api/notifications') return notifications(env,user,url);
   if (method === 'GET' && path === '/api/push/status') return pushStatus(env, user);
   if (method === 'POST' && path === '/api/push/subscribe') return subscribePush(request, env, user);
   if (method === 'POST' && path === '/api/push/unsubscribe') return unsubscribePush(request, env, user);
@@ -313,9 +313,76 @@ async function emailStatus(env){
     lastNotification:recent?{status:recent.status,createdAt:recent.created_at}:null
   });
 }
-async function recentNotifications(env,user){
-  const rows=await env.DB.prepare("SELECT MAX(id) AS id,subject,body,MAX(created_at) AS created_at,MAX(status) AS status FROM notification_log WHERE user_id=? GROUP BY subject,body ORDER BY id DESC LIMIT 3").bind(user.id).all();
-  return respond({notifications:rows.results||[]});
+const EVENT_NOTIFICATION_VIEWS=new Map([
+  ['event',['new shifts available','shift confirmed','event details updated','shift updated','event cancelled','event reminder','one week to go','two days to go','two hours to go','role updated']],
+  ['roster',['new shift request','shift cancelled','crew check-in','crew check-out','you are assigned','event supervisor assignment']],
+  ['chat',['new crew message','new event-day photo','crew status','break exceeded','chat message removed']]
+].flatMap(([view,topics])=>topics.map(topic=>[topic,view])));
+
+function notificationTopic(subject,role){
+  const chatModeration=subject.match(/^You were (?:un)?muted in (.+)$/i);
+  if(chatModeration)return {view:'chat',fallback:role==='supervisor'?'manage':'shifts',title:chatModeration[1]};
+  const colon=subject.indexOf(': '),topic=(colon<0?subject:subject.slice(0,colon)).toLowerCase();
+  const view=EVENT_NOTIFICATION_VIEWS.get(topic);
+  if(view&&colon>=0){
+    const fallback=topic==='new shifts available'?'home':role==='supervisor'?'manage':'shifts';
+    return {view,fallback,title:subject.slice(colon+2)};
+  }
+  if(/^new (staff registration|troopcloud registration)$|^event supervisor handoff$/.test(topic))return {view:role==='supervisor'?'manage':'profile'};
+  if(topic==='finance document access granted'&&role==='supervisor')return {view:'operations'};
+  if(topic.includes('bank confirmation'))return {view:'documents'};
+  if(/^(shift |event |standby |you are on standby|feedback is open|attendance updated)/.test(topic))return {view:role==='supervisor'?'manage':'shifts'};
+  return {view:'profile'};
+}
+
+function notificationContent(body){
+  // Existing logs have plain text. New event notifications can also store an event ID.
+  if(body.startsWith('{"eventId":')){
+    try{
+      const value=JSON.parse(body);
+      if(Number.isSafeInteger(value.eventId)&&value.eventId>0&&typeof value.text==='string')return value;
+    }catch{}
+  }
+  return {text:body};
+}
+
+async function notifications(env,user,url){
+  const mode=url.searchParams.get('mode')??'recent',cursor=url.searchParams.get('before');
+  if(!['recent','all'].includes(mode)||(cursor!==null&&(!/^[1-9]\d*$/.test(cursor)||!Number.isSafeInteger(Number(cursor))||mode!=='all'))){
+    return respond({error:'Invalid notifications filter.'},400);
+  }
+  const limit=mode==='all'?50:20;
+  const where=cursor===null?'':' AND id<?';
+  const params=cursor===null?[user.id,limit+1]:[user.id,Number(cursor),limit+1];
+  const {results}=await env.DB.prepare("SELECT id,subject,body,status,created_at FROM notification_log WHERE user_id=?"+where+" ORDER BY id DESC LIMIT ?").bind(...params).all();
+  const page=results.slice(0,limit).map(row=>{
+    const {text,eventId}=notificationContent(row.body);
+    return {...row,body:text,eventId,topic:notificationTopic(row.subject,user.role)};
+  });
+
+  const eventRows=page.filter(row=>row.topic.title);
+  const ids=[...new Set(eventRows.map(row=>row.eventId).filter(Boolean))];
+  const titles=[...new Set(eventRows.filter(row=>!row.eventId).map(row=>row.topic.title))];
+  const conditions=[],bindings=[user.id];
+  if(ids.length){conditions.push('e.id IN ('+ids.map(()=>'?').join(',')+')');bindings.push(...ids);}
+  if(titles.length){conditions.push('e.title IN ('+titles.map(()=>'?').join(',')+')');bindings.push(...titles);}
+  const candidates=conditions.length?(await env.DB.prepare("SELECT e.id,e.title,e.starts_at,e.status,e.supervisor_id,a.status assignment_status FROM events e LEFT JOIN shift_assignments a ON a.event_id=e.id AND a.user_id=? WHERE "+conditions.join(' OR ')).bind(...bindings).all()).results:[];
+  const ownerAccess=candidates.length>0&&user.role==='supervisor'&&await hasOwnerAccess(env,user);
+
+  const items=page.map(({topic,eventId,...row})=>{
+    if(!topic.fallback)return {...row,target:{view:topic.view}};
+    const matches=candidates.filter(event=>eventId?event.id===eventId:event.title===topic.title);
+    const event=matches.length===1?matches[0]:null;
+    if(event){
+      const manages=ownerAccess||(user.role==='supervisor'&&Number(event.supervisor_id)===Number(user.id));
+      const confirmed=event.assignment_status==='confirmed';
+      const open=event.status==='open'&&new Date(event.starts_at).getTime()>Date.now();
+      const allowed=topic.view==='roster'?manages:topic.view==='chat'?(manages||confirmed):(manages||confirmed||open);
+      if(allowed)return {...row,target:{view:topic.view,eventId:event.id}};
+    }
+    return {...row,target:{view:topic.fallback}};
+  });
+  return respond({notifications:items,nextBefore:mode==='all'&&results.length>limit?page.at(-1).id:null});
 }
 
 function pushReady(env){return Boolean(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY&&env.VAPID_SUBJECT)}
@@ -368,13 +435,13 @@ async function pushMany(env,userIds,title,body,url='/',options={}){
     }));
     const statements=[];
     for(const result of results){
-      if(options.logSuccess!==false||result.status==='failed')statements.push(env.DB.prepare('INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)').bind(result.sub.user_id,'push',redactNotificationLog(title),redactNotificationLog(body),result.status));
+      if(options.logSuccess!==false||result.status==='failed')statements.push(env.DB.prepare('INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)').bind(result.sub.user_id,'push',redactNotificationLog(title),notificationLogBody(body,options.eventId),result.status));
       if(result.gone)statements.push(env.DB.prepare('DELETE FROM push_subscriptions WHERE id=?').bind(result.sub.id));
     }
     for(let i=0;i<statements.length;i+=50)await env.DB.batch(statements.slice(i,i+50));
   }catch(error){console.error('Push notification setup failed',String(error))}
 }
-function push(env,userId,title,body,url='/'){return userId?defer(pushMany(env,[userId],title,body,url)):Promise.resolve()}
+function push(env,userId,title,body,url='/',eventId=null){return userId?defer(pushMany(env,[userId],title,body,url,{eventId})):Promise.resolve()}
 async function pushSupervisors(env,title,body,url='/'){
   const supervisors=await env.DB.prepare("SELECT id FROM users WHERE role='supervisor' AND status='active'").all();
   return defer(pushMany(env,supervisors.results.map(u=>u.id),title,body,url));
@@ -388,13 +455,13 @@ async function notifyEventLeadership(env,eventId,subject,body,pushBody,url='/'){
   for(const person of [event,owner])if(person?.id)recipients.set(Number(person.id),person);
   for(const person of recipients.values()){
     await email(env,person.id,subject,body,person.email,person.name);
-    await push(env,person.id,subject,pushBody,url);
+    await push(env,person.id,subject,pushBody,url,eventId);
   }
 }
 
 async function pushConfirmedCrew(env,eventId,title,body,url='/',excludeUserId=null){
   const crew=await env.DB.prepare("SELECT DISTINCT a.user_id FROM shift_assignments a JOIN users u ON u.id=a.user_id WHERE a.event_id=? AND a.status='confirmed' AND u.status='active'").bind(eventId).all();
-  return defer(pushMany(env,crew.results.filter(u=>u.user_id!==excludeUserId).map(u=>u.user_id),title,body,url));
+  return defer(pushMany(env,crew.results.filter(u=>u.user_id!==excludeUserId).map(u=>u.user_id),title,body,url,{eventId}));
 }
 async function openChatUsers(env,eventId,userIds){
   const ids=[...new Set((userIds||[]).map(Number).filter(Boolean))];
@@ -424,7 +491,7 @@ async function pushEventChatAudience(env,eventId,title,body,url='/',excludeUserI
   if(excludeUserId)recipients.delete(Number(excludeUserId));
   const online=await openChatUsers(env,eventId,[...recipients]),deliver=[];
   for(const userId of recipients)if(!online.has(userId)&&await allowChatPush(env,eventId,userId))deliver.push(userId);
-  return defer(pushMany(env,deliver,title,body,url,{logSuccess:false}));
+  return defer(pushMany(env,deliver,title,body,url,{logSuccess:false,eventId}));
 }
 async function pushEligibleStaff(env,eventId,title,body){
   
@@ -432,7 +499,7 @@ async function pushEligibleStaff(env,eventId,title,body){
   if(!event)return;
   const weekday=eventWeekday(event.starts_at);
   const staff=await env.DB.prepare("SELECT DISTINCT u.id FROM users u JOIN events e ON e.id=? WHERE u.role='staff' AND u.status='active' AND EXISTS (SELECT 1 FROM event_roles r WHERE r.event_id=? AND u.tier>=r.tier) AND (trim(COALESCE(e.city,''))='' OR lower(trim(COALESCE(u.region,'')))=lower(trim(e.city))) AND NOT EXISTS (SELECT 1 FROM staff_availability a WHERE a.user_id=u.id AND a.day_of_week=? AND a.available=0)").bind(eventId,eventId,weekday).all();
-  return defer(pushMany(env,staff.results.map(user=>user.id),title,body,'/'));
+  return defer(pushMany(env,staff.results.map(user=>user.id),title,body,'/',{eventId}));
 }
 
 async function purgeCompletedEventChat(env){
@@ -916,7 +983,7 @@ async function eventChatReadOnly(env,eventId){
 }
 async function reactionsForMessage(env,messageId,viewerId){const rows=await env.DB.prepare("SELECT emoji,COUNT(*) total,MAX(CASE WHEN user_id=? THEN 1 ELSE 0 END) mine FROM event_message_reactions WHERE message_id=? GROUP BY emoji ORDER BY total DESC,emoji").bind(viewerId,messageId).all();return rows.results}
 // Only the latest 150 messages are returned (oldest first) so opening or polling a busy chat stays fast.
-async function expireChatBreaks(env){try{const due=await env.DB.prepare("SELECT p.event_id,p.user_id,u.name,e.title,e.supervisor_id FROM event_chat_presence p JOIN events e ON e.id=p.event_id JOIN users u ON u.id=p.user_id WHERE p.status='break' AND p.break_until IS NOT NULL AND datetime(p.break_until)<=datetime('now') AND e.status IN ('open','closed')").all();for(const row of due.results||[]){const updated=await env.DB.prepare("UPDATE event_chat_presence SET status='available',break_until=NULL,updated_at=CURRENT_TIMESTAMP WHERE event_id=? AND user_id=? AND status='break' AND break_until IS NOT NULL AND datetime(break_until)<=datetime('now')").bind(row.event_id,row.user_id).run();if(!Number(updated.meta?.changes))continue;await publishChat(env,row.event_id,{type:'presence',presence:{user_id:row.user_id,name:row.name,status:'available',break_until:null}});const alert=await env.DB.prepare("INSERT OR IGNORE INTO event_reminders (event_id,user_id,kind) VALUES (?,?,'break_overdue')").bind(row.event_id,row.user_id).run();if(Number(alert.meta?.changes)&&row.supervisor_id&&Number(row.supervisor_id)!==Number(row.user_id))await push(env,row.supervisor_id,'Break exceeded: '+row.title,row.name+' has not returned after their scheduled break. Their crew status is now available; please check in with them.','/')}}catch(error){console.error('Chat break expiry failed',String(error))}}
+async function expireChatBreaks(env){try{const due=await env.DB.prepare("SELECT p.event_id,p.user_id,u.name,e.title,e.supervisor_id FROM event_chat_presence p JOIN events e ON e.id=p.event_id JOIN users u ON u.id=p.user_id WHERE p.status='break' AND p.break_until IS NOT NULL AND datetime(p.break_until)<=datetime('now') AND e.status IN ('open','closed')").all();for(const row of due.results||[]){const updated=await env.DB.prepare("UPDATE event_chat_presence SET status='available',break_until=NULL,updated_at=CURRENT_TIMESTAMP WHERE event_id=? AND user_id=? AND status='break' AND break_until IS NOT NULL AND datetime(break_until)<=datetime('now')").bind(row.event_id,row.user_id).run();if(!Number(updated.meta?.changes))continue;await publishChat(env,row.event_id,{type:'presence',presence:{user_id:row.user_id,name:row.name,status:'available',break_until:null}});const alert=await env.DB.prepare("INSERT OR IGNORE INTO event_reminders (event_id,user_id,kind) VALUES (?,?,'break_overdue')").bind(row.event_id,row.user_id).run();if(Number(alert.meta?.changes)&&row.supervisor_id&&Number(row.supervisor_id)!==Number(row.user_id))await push(env,row.supervisor_id,'Break exceeded: '+row.title,row.name+' has not returned after their scheduled break. Their crew status is now available; please check in with them.','/',row.event_id)}}catch(error){console.error('Chat break expiry failed',String(error))}}
 async function messages(env,user,eventId,url=null){
   
   await expireChatBreaks(env);
@@ -973,7 +1040,7 @@ async function deleteChatMessage(env,user,eventId,messageId){
   if(moderator&&Number(message.user_id)!==Number(user.id)){
     const body='A supervisor removed one of your messages from the '+message.event_title+' crew chat.';
     await email(env,message.user_id,'Chat message removed: '+message.event_title,body,message.email,message.name);
-    await push(env,message.user_id,'Chat message removed: '+message.event_title,'A supervisor removed one of your messages from this crew chat.','/');
+    await push(env,message.user_id,'Chat message removed: '+message.event_title,'A supervisor removed one of your messages from this crew chat.','/',eventId);
   }
   await audit(env,user,moderator?'event_chat.message_moderated':'event_chat.message_deleted','event_message',messageId,moderator?'Moderator removed a message':'Author removed own message');
   return respond({ok:true,messageId});
@@ -990,8 +1057,8 @@ async function muteChatMember(request,env,actor,eventId){
   const presence={user_id:member.id,name:member.name,surname:member.surname,status,break_until:null};
   await publishChat(env,eventId,{type:'presence',presence});
   const event=await env.DB.prepare('SELECT title FROM events WHERE id=?').bind(eventId).first(),subject=(muted?'You were muted':'You were unmuted')+' in '+(event?.title||'an event chat'),message=muted?'A supervisor muted you in this event chat. You can still read messages but cannot post, react or update your crew status.':'A supervisor restored your ability to post and react in this event chat.';
-  await email(env,userId,subject,message,member.email,member.name);
-  await push(env,userId,subject,message,'/');
+  await email(env,userId,subject,{text:message,eventId},member.email,member.name);
+  await push(env,userId,subject,message,'/',eventId);
   await audit(env,actor,muted?'event_chat.member_muted':'event_chat.member_unmuted','user',userId,'Event '+eventId);
   return respond({ok:true,presence});
 }
@@ -1066,7 +1133,7 @@ async function assignCrew(request,env,actor,eventId){
   await env.DB.prepare('DELETE FROM assignment_waitlist WHERE assignment_id=?').bind(assigned.id).run();
   const bodyText=eventEmailBody('A supervisor has confirmed you for this event as '+role.role_title+'. Please review the details below and keep this time available.',role,role.role_title);
   await email(env,userId,'Shift confirmed: '+role.event_title,bodyText,member.email,member.name);
-  await push(env,userId,'Shift confirmed: '+role.event_title,'You are confirmed as '+role.role_title+'.','/');
+  await push(env,userId,'Shift confirmed: '+role.event_title,'You are confirmed as '+role.role_title+'.','/',eventId);
   await audit(env,actor,'assignment.assigned','assignment',assigned.id,'Direct assignment');
   return respond({ok:true});
 }
@@ -1082,7 +1149,7 @@ async function approveAssignment(env,actor,id){
   if(!confirmed)return respond({error:'This role is already full or has just been allocated.'},409);
   await env.DB.prepare('DELETE FROM assignment_waitlist WHERE assignment_id=?').bind(id).run();
   await email(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,eventEmailBody('You are confirmed for this event as '+assignment.role_title+'. Please keep this time available and review the details below. Any future changes will be sent through TroopCloud.',assignment,assignment.role_title),assignment.email,assignment.name);
-  await push(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You are confirmed as '+assignment.role_title+'.','/');
+  await push(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You are confirmed as '+assignment.role_title+'.','/',assignment.event_id);
   await audit(env,actor,'assignment.approved','assignment',id,assignment.event_title);
   return respond({ok:true});
 }
@@ -1165,7 +1232,7 @@ async function staffCheckIn(request,env,user,eventId){
   if(event.supervisor_id&&Number(event.supervisor_id)!==Number(user.id)){
     const description=user.name+' '+user.surname+' has checked in'+(late?' late':'')+'.';
     if(event.supervisor_email)await email(env,event.supervisor_id,'Crew check-in: '+event.title,eventEmailBody(description,event),event.supervisor_email,event.supervisor_name);
-    await push(env,event.supervisor_id,'Crew check-in: '+event.title,description,'/');
+    await push(env,event.supervisor_id,'Crew check-in: '+event.title,description,'/',eventId);
   }
   return respond({ok:true,status,late,locationVerified:fenced,checkedInAt:new Date().toISOString()});
 }
@@ -1183,7 +1250,7 @@ async function staffCheckOut(env,user,eventId){
   if(event.supervisor_id&&Number(event.supervisor_id)!==Number(user.id)){
     const description=user.name+' '+user.surname+' has checked out'+(hoursWorked===null?'': ' after '+hoursWorked.toFixed(2)+' hours')+'.';
     if(event.supervisor_email)await email(env,event.supervisor_id,'Crew check-out: '+event.title,eventEmailBody(description,event),event.supervisor_email,event.supervisor_name);
-    await push(env,event.supervisor_id,'Crew check-out: '+event.title,description,'/');
+    await push(env,event.supervisor_id,'Crew check-out: '+event.title,description,'/',eventId);
   }
   return respond({ok:true,status:event.attendance_status,hoursWorked,checkedOutAt:checkout.checked_out_at});
 }
@@ -1216,7 +1283,7 @@ async function promoteStandbyAssignment(env,actor,id){
   await env.DB.prepare('DELETE FROM assignment_waitlist WHERE assignment_id=?').bind(id).run();
   const body=eventEmailBody('You have been promoted from standby and are now confirmed for this event as '+assignment.role_title+'. Please review the details below.',assignment,assignment.role_title);
   await email(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,body,assignment.email,assignment.name);
-  await push(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You have been promoted from standby as '+assignment.role_title+'.','/');
+  await push(env,assignment.user_id,'Shift confirmed: '+assignment.event_title,'You have been promoted from standby as '+assignment.role_title+'.','/',assignment.event_id);
   await audit(env,actor,'assignment.promoted','assignment',id,'Promoted from standby');
   return respond({ok:true});
 }
@@ -1233,7 +1300,7 @@ async function assignSupervisor(request,env,actor,eventId){
   await env.DB.prepare('UPDATE events SET supervisor_id=? WHERE id=?').bind(next.id,eventId).run();
   const assignmentBody=eventEmailBody('You have been assigned as the event supervisor. Review the roster, event brief and crew communications before the event.',event);
   await email(env,next.id,'You are assigned: '+event.title,assignmentBody,next.email,next.name);
-  await push(env,next.id,'Event supervisor assignment: '+event.title,'You are now responsible for this event roster.','/');
+  await push(env,next.id,'Event supervisor assignment: '+event.title,'You are now responsible for this event roster.','/',eventId);
   if(event.supervisor_id&&Number(event.supervisor_id)!==Number(next.id)&&event.previous_email){
     const handoffBody=eventEmailBody('This event has been handed to another active supervisor. You no longer need to manage its roster.',event);
     await email(env,event.supervisor_id,'Event supervisor handoff: '+event.title,handoffBody,event.previous_email,event.previous_name);
@@ -1242,7 +1309,7 @@ async function assignSupervisor(request,env,actor,eventId){
   await audit(env,actor,'event.supervisor_reassigned','event',eventId,'Supervisor reassigned');
   return respond({ok:true});
 }
-async function updateEvent(request,env,actor,eventId){const body=await request.json(),fields=eventFields(body);if(fields.error)return respond({error:fields.error},400);const event=await env.DB.prepare('SELECT id FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);await env.DB.prepare('UPDATE events SET title=?,venue=?,starts_at=?,city=?,map_location=?,call_time=?,event_notes=? WHERE id=?').bind(fields.title,fields.venue,fields.startsAt,fields.city,fields.map,fields.callTime,fields.notes,eventId).run();const message=eventEmailBody('Your confirmed shift details have been updated by the event supervisor. Please review the full details below; they replace any earlier information.',fields);await emailConfirmedCrew(env,eventId,'Event details updated: '+fields.title,message);await pushConfirmedCrew(env,eventId,'Shift updated: '+fields.title,'Your shift details have changed. Check TroopCloud for the latest time and venue.');await audit(env,actor,'event.updated','event',eventId,fields.title);return respond({ok:true});}
+async function updateEvent(request,env,actor,eventId){const body=await request.json(),fields=eventFields(body);if(fields.error)return respond({error:fields.error},400);const event=await env.DB.prepare('SELECT id FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);await env.DB.prepare('UPDATE events SET title=?,venue=?,starts_at=?,city=?,map_location=?,call_time=?,event_notes=? WHERE id=?').bind(fields.title,fields.venue,fields.startsAt,fields.city,fields.map,fields.callTime,fields.notes,eventId).run();const message=eventEmailBody('Your confirmed shift details have been updated by the event supervisor. Please review the full details below; they replace any earlier information.',{...fields,id:eventId});await emailConfirmedCrew(env,eventId,'Event details updated: '+fields.title,message);await pushConfirmedCrew(env,eventId,'Shift updated: '+fields.title,'Your shift details have changed. Check TroopCloud for the latest time and venue.');await audit(env,actor,'event.updated','event',eventId,fields.title);return respond({ok:true});}
 async function resolveOutstandingRequests(env,eventId,event,reason){const pending=await env.DB.prepare("SELECT a.id,a.user_id,u.email,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id WHERE a.event_id=? AND a.status='requested'").bind(eventId).all();for(const request of pending.results||[]){const changed=await env.DB.prepare("UPDATE shift_assignments SET status='declined',cancel_reason=? WHERE id=? AND status='requested'").bind(reason,request.id).run();if(!Number(changed.meta?.changes))continue;const body=eventEmailBody('Your pending request has been closed because '+reason+'. Please keep checking Upcoming Events for other suitable opportunities.',event,request.role_title);await email(env,request.user_id,'Shift request closed: '+event.title,body,request.email);await push(env,request.user_id,'Shift request closed: '+event.title,'Your pending request has been closed. Open TroopCloud for details.','/')}}
 async function updateEventRoles(request,env,actor,eventId){
   const body=await request.json().catch(()=>({})),submitted=Array.isArray(body.roles)?body.roles:null;
@@ -1284,7 +1351,7 @@ async function updateEventRoles(request,env,actor,eventId){
     if(!role)continue;
     const bodyText=eventEmailBody('A supervisor updated your role details. You are listed as '+role.title+' (Tier '+role.tier+'). Please review your shift details and contact the event supervisor if you have questions.',event,role.title);
     await email(env,applicant.user_id,'Role updated: '+event.title,bodyText,applicant.email,applicant.name);
-    await push(env,applicant.user_id,'Role updated: '+event.title,'Your '+role.title+' role details have changed.','/');
+    await push(env,applicant.user_id,'Role updated: '+event.title,'Your '+role.title+' role details have changed.','/',eventId);
   }
   await audit(env,actor,'event.roles_updated','event',eventId,'Changed '+changed.length+', added '+created.length+', removed '+removed.length+' roles');
   return respond({ok:true});
@@ -1306,7 +1373,7 @@ async function deleteProfilePhoto(env,user){if(!env.DOCUMENTS)return respond({er
 // page no longer needs inline onerror handlers, which the Content-Security-Policy blocks.
 function initialAvatar(name){const letter=(Array.from(String(name||'?').trim())[0]||'?').toUpperCase().replace(/[<>&"'`]/g,'')||'?';const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#1766da"/><text x="48" y="63" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="44" font-weight="700" fill="#ffffff">'+letter+'</text></svg>';return new Response(svg,{headers:{'Content-Type':'image/svg+xml; charset=utf-8','Cache-Control':'private, max-age=300','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'"}})}
 async function profilePhoto(env,viewer,userId){const row=await env.DB.prepare('SELECT photo_key,name FROM users WHERE id=?').bind(userId).first();if(!row)return respond({error:'No profile photo.'},404);if(!row.photo_key)return initialAvatar(row.name);const object=await mediaObject(env,row.photo_key);if(!object)return initialAvatar(row.name);return new Response(object.body,{headers:{'Content-Type':object.httpMetadata?.contentType||'image/jpeg','Cache-Control':'private, max-age=3600','X-Content-Type-Options':'nosniff'}})}
-async function sendEventReminder(request,env,user,eventId){const body=await request.json().catch(()=>({})),event=await env.DB.prepare('SELECT title,venue,city,starts_at,call_time FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);const reminderLock=await env.DB.prepare("INSERT INTO event_action_locks (event_id,action,created_at) VALUES (?,'crew_reminder',CURRENT_TIMESTAMP) ON CONFLICT(event_id,action) DO UPDATE SET created_at=CURRENT_TIMESTAMP WHERE datetime(event_action_locks.created_at)<=datetime('now','-60 seconds') RETURNING created_at").bind(eventId).first();if(!reminderLock)return respond({error:'A reminder was just sent. Please wait a minute before sending another.'},429);const detail=String(body.message||'Please review your event details and arrive prepared.').slice(0,500),message=eventEmailBody('Your event supervisor sent this reminder: '+detail,event);await emailConfirmedCrew(env,eventId,'Event reminder: '+event.title,message);await pushConfirmedCrew(env,eventId,'Event reminder: '+event.title,detail+(event.call_time?' Call time: '+new Date(event.call_time).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'})+'.':''),'/');await audit(env,user,'event.reminder_sent','event',eventId,detail);return respond({ok:true})}
+async function sendEventReminder(request,env,user,eventId){const body=await request.json().catch(()=>({})),event=await env.DB.prepare('SELECT id,title,venue,city,starts_at,call_time FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);const reminderLock=await env.DB.prepare("INSERT INTO event_action_locks (event_id,action,created_at) VALUES (?,'crew_reminder',CURRENT_TIMESTAMP) ON CONFLICT(event_id,action) DO UPDATE SET created_at=CURRENT_TIMESTAMP WHERE datetime(event_action_locks.created_at)<=datetime('now','-60 seconds') RETURNING created_at").bind(eventId).first();if(!reminderLock)return respond({error:'A reminder was just sent. Please wait a minute before sending another.'},429);const detail=String(body.message||'Please review your event details and arrive prepared.').slice(0,500),message=eventEmailBody('Your event supervisor sent this reminder: '+detail,event);await emailConfirmedCrew(env,eventId,'Event reminder: '+event.title,message);await pushConfirmedCrew(env,eventId,'Event reminder: '+event.title,detail+(event.call_time?' Call time: '+new Date(event.call_time).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'})+'.':''),'/');await audit(env,user,'event.reminder_sent','event',eventId,detail);return respond({ok:true})}
 async function sendScheduledEventReminders(env){
   try{
     
@@ -1325,7 +1392,7 @@ async function sendScheduledEventReminders(env){
       if(exists)continue;
       const when=eventEmailDate(row.reminder_at),subject=(kind==='call_time_7d'?'One week to go: ':kind==='call_time_2d'?'Two days to go: ':'Two hours to go: ')+row.title;
       await email(env,row.user_id,subject,eventEmailBody('This is your '+label+' reminder. Your '+basis+' is '+when+'. Please review the event details and arrive prepared.',row),row.email);
-      await push(env,row.user_id,subject,'Your '+basis+' is '+when+'. Open TroopCloud for the full event brief.','/');
+      await push(env,row.user_id,subject,'Your '+basis+' is '+when+'. Open TroopCloud for the full event brief.','/',row.id);
       await env.DB.prepare('INSERT INTO event_reminders (event_id,user_id,kind) VALUES (?,?,?)').bind(row.id,row.user_id,kind).run();
     }
   }catch(error){console.error('Scheduled reminder failed',String(error))}
@@ -1333,13 +1400,17 @@ async function sendScheduledEventReminders(env){
 async function rating(request,env,user,eventId){const body=await request.json(),scores=['attendance','readiness','service'],staffUserId=Number(body.staffUserId),event=await env.DB.prepare('SELECT status,supervisor_id FROM events WHERE id=?').bind(eventId).first();if(!event||event.status!=='completed')return respond({error:'Supervisor assessments are available once the event is completed.'},400);if(Number(event.supervisor_id)!==Number(user.id))return respond({error:'Only the assigned event supervisor can assess this crew.'},403);if(!Number.isInteger(staffUserId)||staffUserId===Number(user.id))return respond({error:'A supervisor cannot assess themselves.'},400);if(!scores.every(k=>Number(body[k])>=1&&Number(body[k])<=5))return respond({error:'Each score must be between 1 and 5.'},400);if(!await member(env,eventId,staffUserId))return respond({error:'That staff member did not work this event.'},400);await env.DB.prepare("INSERT OR REPLACE INTO supervisor_ratings (event_id,supervisor_id,staff_user_id,attendance,readiness,service,note) VALUES (?,?,?,?,?,?,?)").bind(eventId,user.id,staffUserId,body.attendance,body.readiness,body.service,String(body.note||'').slice(0,1000)).run();await audit(env,user,'crew.rated','user',staffUserId,'Event '+eventId);return respond({ok:true});}
 function eventDayKey(value){const date=new Date(value);if(Number.isNaN(date.getTime()))return '';const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Johannesburg',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date);return parts.filter(part=>part.type!=='literal').map(part=>part.value).join('-')}
 function eventEmailDate(value){const date=new Date(value);return Number.isNaN(date.getTime())?'To be confirmed':date.toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'});}
-function eventEmailBody(intro,event,roleTitle=''){const title=String(event?.event_title||event?.title||'Event to be confirmed'),venue=String(event?.venue||'Venue to be confirmed'),city=String(event?.city||'').trim(),starts=eventEmailDate(event?.starts_at||event?.startsAt),call=event?.call_time||event?.callTime?eventEmailDate(event.call_time||event.callTime):'To be confirmed',location=city?venue+', '+city:venue;return intro+'\n\nEvent details:\n• Event: '+title+'.'+(roleTitle?'\n• Role: '+roleTitle+'.':'')+'\n• Location: '+location+'.\n• Event start: '+starts+'.\n• Staff call time: '+call+'.';}
+function eventEmailBody(intro,event,roleTitle=''){const title=String(event?.event_title||event?.title||'Event to be confirmed'),venue=String(event?.venue||'Venue to be confirmed'),city=String(event?.city||'').trim(),starts=eventEmailDate(event?.starts_at||event?.startsAt),call=event?.call_time||event?.callTime?eventEmailDate(event.call_time||event.callTime):'To be confirmed',location=city?venue+', '+city:venue;const text=intro+'\n\nEvent details:\n• Event: '+title+'.'+(roleTitle?'\n• Role: '+roleTitle+'.':'')+'\n• Location: '+location+'.\n• Event start: '+starts+'.\n• Staff call time: '+call+'.';return {text,eventId:Number(event?.event_id||(!event?.event_title&&event?.id)||0)};}
 async function emailConfirmedCrew(env,eventId,subject,body,excludeUserId=null){const crew=await env.DB.prepare("SELECT DISTINCT u.id,u.name,u.email FROM shift_assignments a JOIN users u ON u.id=a.user_id WHERE a.event_id=? AND a.status='confirmed' AND u.status='active'").bind(eventId).all();return Promise.all((crew.results||[]).filter(member=>Number(member.id)!==Number(excludeUserId)).map(member=>email(env,member.id,subject,body,member.email,member.name)));}
 function email(env,userId,subject,body,to,preferredName='',action=null){return defer(emailNow(env,userId,subject,body,to,preferredName,action))}
 async function emailRecipientName(env,userId,to,preferredName=''){const supplied=String(preferredName||'').trim().replace(/[<>\n\r]/g,'').slice(0,60);if(supplied)return supplied;try{const row=userId?await env.DB.prepare('SELECT name FROM users WHERE id=?').bind(userId).first():await env.DB.prepare('SELECT name FROM users WHERE lower(email)=lower(?) LIMIT 1').bind(String(to||'')).first();const name=String(row?.name||'').trim().replace(/[<>\n\r]/g,'').slice(0,60);return name||'TroopCloud member'}catch{return 'TroopCloud member'}}
 function emailPlainText(name,body,action=null){return 'Hello, '+name+',\n\n'+body+(action?.url?'\n\n'+action.label+': '+action.url:'')+'\n\nKind regards,\nThe TroopCloud team'}
 function redactNotificationLog(value){return String(value??'').replace(/\b\d{6}\b/g,'[redacted]')}
-async function emailNow(env,userId,subject,body,to,preferredName='',action=null){const enabled=Boolean(to&&((env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL)||(env.RESEND_API_KEY&&env.RESEND_FROM)));const log=await env.DB.prepare("INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)").bind(userId,'email',redactNotificationLog(subject),redactNotificationLog(body),enabled?'sending':'queued').run();if(!enabled)return;const name=await emailRecipientName(env,userId,to,preferredName),textContent=emailPlainText(name,body,action),htmlContent=emailDesign(subject,body,name,action);if(env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL){const sent=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',headers:{'api-key':env.BREVO_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({sender:{email:env.BREVO_FROM_EMAIL,name:env.BREVO_FROM_NAME||'TroopCloud'},to:[{email:to}],subject,textContent,htmlContent})});await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(sent.ok?'sent':'failed',log.meta.last_row_id).run();if(!sent.ok)console.error('Brevo rejected notification',await sent.text());return}const sent=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:env.RESEND_FROM,to,subject,text:textContent,html:htmlContent})});await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(sent.ok?'sent':'failed',log.meta.last_row_id).run();if(!sent.ok)console.error('Resend rejected notification',await sent.text());}
+function notificationLogBody(body,eventId){
+  const text=redactNotificationLog(body);
+  return Number.isSafeInteger(eventId)&&eventId>0?JSON.stringify({eventId,text}):text;
+}
+async function emailNow(env,userId,subject,body,to,preferredName='',action=null){const text=typeof body==='string'?body:body.text;const enabled=Boolean(to&&((env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL)||(env.RESEND_API_KEY&&env.RESEND_FROM)));const log=await env.DB.prepare("INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)").bind(userId,'email',redactNotificationLog(subject),notificationLogBody(text,body?.eventId),enabled?'sending':'queued').run();if(!enabled)return;const name=await emailRecipientName(env,userId,to,preferredName),textContent=emailPlainText(name,text,action),htmlContent=emailDesign(subject,text,name,action);if(env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL){const sent=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',headers:{'api-key':env.BREVO_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({sender:{email:env.BREVO_FROM_EMAIL,name:env.BREVO_FROM_NAME||'TroopCloud'},to:[{email:to}],subject,textContent,htmlContent})});await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(sent.ok?'sent':'failed',log.meta.last_row_id).run();if(!sent.ok)console.error('Brevo rejected notification',await sent.text());return}const sent=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:env.RESEND_FROM,to,subject,text:textContent,html:htmlContent})});await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(sent.ok?'sent':'failed',log.meta.last_row_id).run();if(!sent.ok)console.error('Resend rejected notification',await sent.text());}
 function emailDesign(subject,body,name,action=null){const safe=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));const tone=/confirmed|approved|active|welcome/i.test(subject)?'✓':/cancelled|not selected/i.test(subject)?'!':'•',label=/shift|event|call time|reminder/i.test(subject)?'EVENT UPDATE':/tier|access|supervisor/i.test(subject)?'ACCOUNT UPDATE':'TROOPCLOUD',copy=safe(body).replace(/\n\n/g,'</p><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">').replace(/\n/g,'<br>'),button=action?.url?'<p style="margin:26px 0 0"><a href="'+safe(action.url)+'" style="display:inline-block;padding:14px 20px;border-radius:9px;background:#1766da;color:#fff;text-decoration:none;font-weight:700">'+safe(action.label||'Open TroopCloud')+'</a></p>':'';return '<!doctype html><html><body style="margin:0;padding:0;background:#f3f6fb;font-family:Arial,Helvetica,sans-serif;color:#102044"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f3f6fb"><tr><td align="center" style="padding:28px 12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border-radius:18px;overflow:hidden;box-shadow:0 8px 28px rgba(14,32,74,.10)"><tr><td style="padding:26px 34px;background:#071d49;color:#ffffff"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="font-size:25px;font-weight:700;letter-spacing:-.6px">troop<span style="color:#3c8cff">cloud</span></td><td align="right" style="font-size:11px;font-weight:700;letter-spacing:1.3px;color:#a9c9ff">'+label+'</td></tr></table></td></tr><tr><td style="padding:34px 34px 18px"><div style="width:34px;height:34px;line-height:34px;text-align:center;border-radius:50%;background:#e8f1ff;color:#1766da;font-size:20px;font-weight:700;margin-bottom:18px">'+tone+'</div><h1 style="margin:0 0 14px;font-size:25px;line-height:1.22;color:#102044;letter-spacing:-.5px">'+safe(subject)+'</h1><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">Hello, '+safe(name)+',</p><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">'+copy+'</p>'+button+'<p style="margin:24px 0 0;font-size:16px;line-height:1.65;color:#52627e">Kind regards,<br>The TroopCloud team</p></td></tr><tr><td style="padding:16px 34px 32px"><div style="height:1px;background:#e7ebf3;margin-bottom:18px"></div><p style="margin:0;font-size:12px;line-height:1.55;color:#7d899f">This is an automated TroopCloud notification. Sign in to your account for the latest staffing information.</p></td></tr><tr><td style="padding:16px 34px;background:#f8faff;font-size:12px;color:#7d899f">Better crews. Better events. &nbsp;·&nbsp; TroopCloud</td></tr></table></td></tr></table></body></html>'}
 function clean(u){return{id:Number(u.id),name:u.name,surname:u.surname,email:u.email,mobile:u.mobile,role:u.role,status:u.status,tier:Number(u.tier)}}
 function numberIn(path){const m=path.match(/\d+/);return m?Number(m[0]):0}

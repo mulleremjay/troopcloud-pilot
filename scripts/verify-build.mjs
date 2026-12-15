@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { transform } from 'esbuild';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RELEASE_ID, RELEASE_TOKEN } from '../release.mjs';
@@ -35,6 +36,7 @@ const headers=read(join(publicDir,'_headers'));
 if(!headers.includes('/assets/*')||!headers.includes('max-age=31536000, immutable'))fail('hashed assets are not immutable at the edge');
 
 const worker=read(join(root,'worker.js'));
+try{await transform(worker,{loader:'js',format:'esm',target:'es2022',legalComments:'none'})}catch(error){fail('worker.js has invalid JavaScript: '+error.message)}
 if(/CREATE TABLE IF NOT EXISTS|ALTER TABLE/i.test(worker))fail('worker.js still contains runtime schema changes');
 for(const marker of ['id="privacyAccepted"','id="sendRegistrationOtp"','id="showRegisterPassword"','id="showResetPassword"','id="showSetupPassword"','navigator.geolocation.getCurrentPosition','data-tc-geofence']){
   if(!bundle.includes(marker))fail('application bundle is missing '+marker);

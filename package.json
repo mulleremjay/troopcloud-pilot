@@ -6,7 +6,9 @@
     "build": "node scripts/prepare-public.mjs",
     "verify-build": "node scripts/verify-build.mjs",
     "postinstall": "node scripts/prepare-public.mjs && node scripts/verify-build.mjs",
-    "test:smoke": "node scripts/smoke-browser.mjs"
+    "test:smoke": "node scripts/smoke-browser.mjs",
+    "lint": "eslint app.js troopcloud-events.js troopcloud-event-day.js troopcloud-supervisor-polish.js troopcloud-recording-polish.js troopcloud-manage-workspace.js worker.js",
+    "test:worker": "node --test scripts/check-in-worker.test.mjs"
   },
   "dependencies": {
     "web-push": "^3.6.7"
@@ -14,6 +16,9 @@
   "devDependencies": {
     "wrangler": "4.149.0",
     "esbuild": "0.25.0",
-    "playwright": "1.52.0"
+    "playwright": "1.52.0",
+    "eslint": "9.39.1",
+    "espree": "10.4.0",
+    "globals": "16.5.0"
   }
 }

@@ -101,6 +101,26 @@ document.addEventListener('click',async event=>{
 document.addEventListener('click',event=>{if(!event.target.closest('#chatEmojiTray,#chatEmojiButton'))document.querySelector('#chatEmojiTray')?.classList.remove('open');if(!event.target.closest('[data-reaction-tray],[data-react-add]'))document.querySelectorAll('.chat-reaction-tray.open').forEach(tray=>tray.classList.remove('open'))});
 function showRouteLoading(label){if(document.querySelector('.route-loading'))return;shell('<section class="route-loading"><i></i><div><b>'+esc(label)+'</b><small>Getting the latest event information…</small></div></section>')}
 document.addEventListener('click',event=>{const target=event.target.closest('[data-event-details],[data-group]');if(!target)return;const label=target.hasAttribute('data-group')?'Opening crew chat':'Opening event';setTimeout(()=>{if(!document.querySelector('.event-detail,.event-chat'))showRouteLoading(label)},80)});
+async function compressChatPhoto(file){
+  if(!file||!file.type.startsWith('image/')||file.size<=1500000||!('createImageBitmap' in window))return file;
+  try{
+    const bitmap=await createImageBitmap(file);
+    const canvas=document.createElement('canvas');
+    try{
+      const scale=Math.min(1,1920/Math.max(bitmap.width,bitmap.height));
+      canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+      canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+      canvas.getContext('2d',{alpha:false}).drawImage(bitmap,0,0,canvas.width,canvas.height);
+    }finally{
+      bitmap.close?.();
+    }
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
+    return blob?new File([blob],file.name.replace(/\.[^.]+$/,'')+'.jpg',{type:'image/jpeg'}):file;
+  }catch{
+    return file;
+  }
+}
+
 function breakIsActive(member){return member.status==='break'&&member.break_until&&new Date(member.break_until).getTime()>Date.now()}function breakMinutesLeft(member){return Math.max(1,Math.ceil((new Date(member.break_until).getTime()-Date.now())/60000))}function renderCrewPresence(presence=[]){
   const target=document.querySelector('#crewPresence');if(!target)return;
   clearTimeout(chatPresenceTimer);

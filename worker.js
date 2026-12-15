@@ -719,7 +719,9 @@ async function login(request, env) {
   }
   const user=await env.DB.prepare('SELECT * FROM users WHERE email=?').bind(emailAddress).first();
   // Unknown emails still pay the hashing cost so response time does not reveal which accounts exist.
-  const matches=user?await passwordMatch(password,user.password_salt,user.password_hash):(await passwordHash(password,DUMMY_SALT),false);
+  let matches=false;
+  if(user)matches=await passwordMatch(password,user.password_salt,user.password_hash);
+  else await passwordHash(password,DUMMY_SALT);
   if(!matches){
     const next=await recordLoginFailure(env,request,emailAddress);
     return next.required?turnstileRequiredResponse(keys,failureState.required?'credentials':'required'):respond({error:'Incorrect email or password.'},401);

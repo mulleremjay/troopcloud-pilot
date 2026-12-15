@@ -20,6 +20,11 @@ const shifts=[
   {event_id:2,title:'Refined completed shift',starts_at:'2026-12-01T10:00:00.000Z',role_title:'Floor crew',status:'completed',assignment_status:'confirmed',supervisor_id:91,is_supervisor:1,crew_peer_total:1,crew_rating_complete:0,supervisor_rating_complete:0}
 ];
 const profile={id:91,name:'Sam',surname:'Supervisor',profile_completed:true,region:'Cape Town'};
+const staffUser={id:92,name:'Test',surname:'Crew',role:'staff',tier:1};
+const now=new Date().toISOString();
+const todayShift={id:4,title:'Unfenced shift',starts_at:now,assignment_status:'confirmed',is_supervisor:0,role_title:'Crew'};
+const unfencedEvent={id:4,title:todayShift.title,venue:'Harbour Hall',call_time:now,checkin_required:false};
+const replacement={id:92,user_id:92,role_id:11,name:'Jamie',surname:'Replacement',tier:1,role_title:'Guest services',available:1,region_match:1,overlap:0};
 const unexpectedApi=[],notFound=[];
 const testEmail='turnstile@example.invalid',testPassword='correct test password';
 const salt=Buffer.alloc(16,1),loginUser={
@@ -79,6 +84,16 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/events')return json(response,{events});
     if(url.pathname==='/api/my-shifts')return json(response,{shifts});
     if(url.pathname==='/api/push/status')return json(response,{configured:false,subscribed:false,preferenceEnabled:false});
+    if(url.pathname==='/api/events/1')return json(response,{event:{
+      id:1,title:events[0].title,starts_at:events[0].startsAt,venue:events[0].venue,city:events[0].city,
+      roles:events[0].roles,checkin_required:false
+    }});
+    if(url.pathname==='/api/supervisor/events/1/roster')return json(response,{
+      event:{id:1,title:events[0].title,supervisor_id:user.id,supervisor_name:user.name,supervisor_surname:user.surname},
+      crew:[],supervisors:[user],suggestions:[replacement]
+    });
+    if(url.pathname==='/api/calendar')return json(response,{shifts:[todayShift]});
+    if(url.pathname==='/api/events/4')return json(response,{event:unfencedEvent});
     if(url.pathname==='/api/events/2/crew')return json(response,{crew:[]});
     if(url.pathname==='/api/profile/photo'){response.writeHead(200,{'Content-Type':'image/svg+xml'});response.end(photo);return;}
     unexpectedApi.push(url.pathname);
@@ -111,6 +126,14 @@ try{
   const board=await page.locator('.event-list').textContent();
   assert.match(board||'',/Open board event/);
   assert.doesNotMatch(board||'',/Cancelled board event|Completed board event/);
+
+  await page.route('https://www.google.com/maps**',route=>route.fulfill({status:200,body:''}));
+  await page.locator('[data-event-details="1"]').click();
+  await page.locator('#openRoster').click();
+  await page.getByRole('heading',{name:'Open board event roster'}).waitFor();
+  const suggestion=page.locator('.audit-list li').filter({hasText:'Jamie Replacement'});
+  await suggestion.getByRole('button',{name:'Assign',exact:true}).waitFor();
+  assert.match(await suggestion.textContent()||'',/eligible for Guest services/);
 
   await page.locator('[data-view="shifts"]').click();
   await page.locator('.tc-my-shifts .tc-shift-card').first().waitFor();
@@ -168,6 +191,17 @@ try{
   assert.deepEqual(tokenAttempts,['challenge-1','challenge-2','challenge-3']);
   assert.equal(sessionsCreated,1);
   assert.equal(rateLimitsCleared,true);
+
+  const staffPage=await browser.newPage();
+  staffPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
+  await staffPage.route('**/api/me',route=>route.fulfill({json:{user:staffUser}}));
+  await staffPage.goto(origin+'/index.html');
+  await staffPage.locator('[data-view="shifts"]').click();
+  await staffPage.getByRole('button',{name:'Today',exact:true}).click();
+  const checkIn=staffPage.locator('.tc-today-card').filter({hasText:todayShift.title})
+    .getByRole('button',{name:'Check in',exact:true});
+  await checkIn.waitFor();
+  assert.equal(await checkIn.getAttribute('data-tc-geofence'),'no');
 
   await page.waitForTimeout(100);
   assert.deepEqual(unexpectedApi,[], 'unexpected API requests');

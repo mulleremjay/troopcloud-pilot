@@ -17,6 +17,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Prepare and verify deployed assets
         run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run test:worker
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Run the browser smoke test

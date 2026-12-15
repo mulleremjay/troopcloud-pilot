@@ -39,7 +39,7 @@ function fixture(t, {
     });
     return {...bind(),bind};
   } } };
-  const request = (suffix = '', body) => worker.fetch(new Request('https://troopcloud.test/api/events/'+eventId+suffix, {
+  const request = (suffix = '', body) => worker.fetch(new Request('https://troopcloud.test'+(suffix.startsWith('/api/')?suffix:'/api/events/'+eventId+suffix), {
     method: body ? 'POST' : 'GET',
     headers: { Cookie: 'tc_session='+sessionToken, 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined
@@ -85,4 +85,24 @@ test('Tier 4 staff can request a Tier 4 role', async t => {
   assert.equal(response.status,200);
   assert.equal((await response.json()).ok,true);
   assert.equal(db.prepare('SELECT status FROM shift_assignments WHERE event_id=? AND user_id=?').get(eventId,userId)?.status,'requested');
+});
+
+test('shift and calendar cards advertise only event images the staff member can view', async t => {
+  const {db,request}=fixture(t);
+  const lists=['/api/my-shifts','/api/calendar'];
+  async function checkImages(expected){
+    for(const path of lists){
+      const response=await request(path);
+      assert.equal(response.status,200,path);
+      const {shifts}=await response.json();
+      assert.equal(shifts.length,1,path);
+      assert.equal(Boolean(shifts[0].hasImage),expected,path);
+      assert.equal('image_key' in shifts[0],false,path);
+    }
+  }
+  await checkImages(false);
+  db.prepare("UPDATE events SET status='closed',image_key='test-event-image' WHERE id=?").run(eventId);
+  await checkImages(true);
+  db.prepare("UPDATE shift_assignments SET status='requested' WHERE event_id=? AND user_id=?").run(eventId,userId);
+  await checkImages(false);
 });

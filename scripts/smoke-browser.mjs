@@ -11,20 +11,20 @@ const root=resolve(join(fileURLToPath(new URL('.',import.meta.url)),'..'));
 const publicDir=join(root,'public');
 const user={id:91,name:'Sam',surname:'Supervisor',role:'supervisor',tier:3,status:'active'};
 const events=[
-  {id:1,title:'Open board event',startsAt:'2027-01-15T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'open',roles:[{id:11,title:'Guest services',tier:1,capacity:3,assigned:0},{id:14,title:'Box office',tier:4,capacity:1,assigned:0},{id:15,title:'Running Supervisor',tier:2,capacity:2,assigned:0}]},
+  {id:1,hasImage:true,title:'Open board event',startsAt:'2027-01-15T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'open',roles:[{id:11,title:'Guest services',tier:1,capacity:3,assigned:0},{id:14,title:'Box office',tier:4,capacity:1,assigned:0},{id:15,title:'Running Supervisor',tier:2,capacity:2,assigned:0}]},
   {id:2,title:'Cancelled board event',startsAt:'2027-01-16T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'cancelled',roles:[{id:12,title:'Guest services',tier:1,capacity:3,assigned:0}]},
   {id:3,title:'Completed board event',startsAt:'2027-01-17T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'completed',roles:[{id:13,title:'Guest services',tier:1,capacity:3,assigned:0}]}
 ];
 const shifts=[
-  {event_id:1,title:'Refined active shift',starts_at:'2027-01-15T10:00:00.000Z',role_title:'Guest services',status:'open',assignment_status:'confirmed',supervisor_id:91,is_supervisor:1,crew_peer_total:0,crew_rating_complete:0,supervisor_rating_complete:0},
+  {event_id:1,hasImage:true,title:'Refined active shift',starts_at:'2027-01-15T10:00:00.000Z',role_title:'Guest services',status:'open',assignment_status:'confirmed',supervisor_id:91,is_supervisor:1,crew_peer_total:0,crew_rating_complete:0,supervisor_rating_complete:0},
   {event_id:2,title:'Refined completed shift',starts_at:'2026-12-01T10:00:00.000Z',role_title:'Floor crew',status:'completed',assignment_status:'confirmed',supervisor_id:91,is_supervisor:1,crew_peer_total:1,crew_rating_complete:0,supervisor_rating_complete:0}
 ];
 const profile={id:91,name:'Sam',surname:'Supervisor',profile_completed:true,region:'Cape Town'};
 const staffUser={id:92,name:'Test',surname:'Crew',role:'staff',tier:1};
 const now=new Date().toISOString();
-const supervisorTodayShift={id:1,starts_at:now,assignment_status:'confirmed',is_supervisor:1};
-const todayShift={id:4,title:'Unfenced shift',starts_at:now,assignment_status:'confirmed',is_supervisor:0,role_title:'Crew'};
-const unfencedEvent={id:4,title:todayShift.title,venue:'Harbour Hall',call_time:now,checkin_required:false};
+const supervisorTodayShift={id:1,hasImage:true,starts_at:now,assignment_status:'confirmed',is_supervisor:1};
+const todayShift={id:4,hasImage:true,title:'Unfenced shift',venue:'Harbour Hall',starts_at:now,assignment_status:'confirmed',is_supervisor:0,role_title:'Crew'};
+const unfencedEvent={id:4,hasImage:true,title:todayShift.title,venue:'Harbour Hall',call_time:now,checkin_required:false};
 const replacement={id:92,user_id:92,role_id:11,name:'Jamie',surname:'Replacement',tier:1,role_title:'Guest services',available:1,region_match:1,overlap:0};
 const unexpectedApi=[],notFound=[];
 let documentReads=0;
@@ -85,13 +85,20 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/profile')return json(response,{profile,shifts,rating:{attendance:4.8,readiness:4.7,service:4.9},recognition:2,supervisorFeedback:{average:4.6,responses:7}});
     if(url.pathname==='/api/events')return json(response,{events});
     if(url.pathname==='/api/my-shifts')return json(response,{shifts});
+    if(url.pathname==='/api/supervisor/pending')return json(response,{users:[]});
+    if(url.pathname==='/api/supervisor/staff')return json(response,{staff:[]});
+    if(/^\/api\/events\/(1|4)\/image$/.test(url.pathname)){
+      response.writeHead(200,{'Content-Type':'image/svg+xml'});
+      response.end(photo);
+      return;
+    }
     if(url.pathname==='/api/documents'){
       documentReads++;
       return json(response,{configured:true,documents:[{status:'stored',uploaded_at:now}]});
     }
     if(url.pathname==='/api/push/status')return json(response,{configured:false,subscribed:false,preferenceEnabled:false});
     if(url.pathname==='/api/events/1')return json(response,{event:{
-      id:1,title:events[0].title,starts_at:events[0].startsAt,venue:events[0].venue,city:events[0].city,
+      id:1,hasImage:true,title:events[0].title,starts_at:events[0].startsAt,venue:events[0].venue,city:events[0].city,
       roles:events[0].roles,checkin_required:false
     }});
     if(url.pathname==='/api/supervisor/events/1/roster')return json(response,{
@@ -125,6 +132,17 @@ const address=server.address();
 if(!address||typeof address==='string')throw new Error('Smoke server did not expose a TCP port');
 const origin='http://127.0.0.1:'+address.port;
 let browser;
+async function assertEventCard(page,selector,eventId,title,minSize){
+  const card=page.locator(selector).filter({hasText:title});
+  const thumbnail=card.locator('img.event-art[src="/api/events/'+eventId+'/image"]');
+  await thumbnail.scrollIntoViewIfNeeded();
+  await page.waitForFunction(img=>img.naturalWidth>0,await thumbnail.elementHandle());
+  const box=await thumbnail.boundingBox();
+  assert.ok(box && box.width>=minSize && box.height===box.width,selector+' has a larger square thumbnail');
+  const heading=card.locator('.event-card-title');
+  assert.equal(await heading.textContent(),title);
+  assert.ok(await heading.evaluate(node=>parseFloat(getComputedStyle(node).fontSize))>=19,selector+' has a larger title');
+}
 try{
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage();
@@ -135,6 +153,10 @@ try{
   const board=await page.locator('.event-list').textContent();
   assert.match(board||'',/Open board event/);
   assert.doesNotMatch(board||'',/Cancelled board event|Completed board event/);
+  await assertEventCard(page,'.event-list .event-upcoming',1,events[0].title,96);
+  await page.locator('[data-view="supervisor"]').click();
+  await assertEventCard(page,'.manage-event-card',1,events[0].title,96);
+  await page.locator('[data-view="home"]').click();
 
   await page.locator('#createEvent').click();
   const roleTier=page.locator('#eventForm select[name="roleTier"]');
@@ -177,6 +199,7 @@ try{
   await page.locator('[data-view="shifts"]').click();
   await page.locator('.tc-my-shifts .tc-shift-card').first().waitFor();
   assert.match(await page.locator('.tc-my-shifts').textContent()||'',/Refined active shift/);
+  await assertEventCard(page,'.tc-my-shifts .tc-shift-card',1,shifts[0].title,96);
   await page.locator('[data-rate="2"]').click();
   await page.locator('#back').waitFor();
   await page.locator('#back').click();
@@ -288,6 +311,10 @@ try{
     .getByRole('button',{name:'Check in',exact:true});
   await checkIn.waitFor();
   assert.equal(await checkIn.getAttribute('data-tc-geofence'),'no');
+  await assertEventCard(staffPage,'.tc-today-card',4,todayShift.title,64);
+  await staffPage.locator('#tcBack').click();
+  await staffPage.getByRole('button',{name:'Calendar',exact:true}).click();
+  await assertEventCard(staffPage,'.event-schedule-card',4,todayShift.title,64);
 
   await page.waitForTimeout(100);
   assert.deepEqual(unexpectedApi,[], 'unexpected API requests');

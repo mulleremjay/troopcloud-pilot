@@ -68,6 +68,10 @@ async function api(request, env, url, ctx) {
   const user = await me(request, env);
   if (!user) return respond({ error: 'Please sign in.' }, 401);
   if (method === 'GET' && path === '/api/me') return respond({ user });
+  if (method === 'GET' && path === '/api/mfa/status') return mfaStatus(env,user);
+  if (method === 'POST' && path === '/api/mfa/setup') return beginMfaSetup(env,user);
+  if (method === 'POST' && path === '/api/mfa/confirm') return confirmMfaSetup(request,env,user);
+  if (method === 'POST' && path === '/api/mfa/recovery-codes') return regenerateMfaRecoveryCodes(request,env,user);
   if (method === 'GET' && path === '/api/notifications') return recentNotifications(env, user);
   if (method === 'GET' && path === '/api/push/status') return pushStatus(env, user);
   if (method === 'POST' && path === '/api/push/subscribe') return subscribePush(request, env, user);
@@ -109,7 +113,7 @@ async function api(request, env, url, ctx) {
     if(eventManagementRoute&&!await canManageEvent(env,user,eventId))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this event.'},403);
     if(assignmentManagementRoute&&!await canManageAssignment(env,user,lastNumber(path)))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this assignment.'},403);
     if (method === 'GET' && path === '/api/supervisor/accounts') return supervisorAccounts(env,user);
-    if (method === 'POST' && /\/api\/supervisor\/accounts\/\d+\/promote$/.test(path)) return promoteSupervisor(env,user,numberIn(path));
+    if (method === 'POST' && /\/api\/supervisor\/accounts\/\d+\/promote$/.test(path)) return promoteSupervisor(request,env,user,numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/accounts\/\d+\/demote$/.test(path)) return demoteSupervisor(env,user,numberIn(path));
     if (method === 'POST' && path === '/api/supervisor/ownership/code') return createCoOwnerCode(request,env,user);
     if (method === 'POST' && path === '/api/supervisor/ownership/claim') return claimCoOwnerCode(request,env,user);
@@ -445,11 +449,147 @@ async function audit(env,actor,action,targetType='',targetId=null,detail=''){try
 async function isOwner(env,user){const owner=await env.DB.prepare("SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1").first();return Boolean(owner&&Number(owner.id)===Number(user.id))}
 async function hasOwnerAccess(env,user){if(await isOwner(env,user))return true;await ensureOperationsSchema(env);return Boolean(await env.DB.prepare("SELECT 1 FROM owner_access WHERE user_id=? AND role='co_owner'").bind(user.id).first())}
 async function hasFinanceDocumentAccess(env,user){if(!user||user.role!=='supervisor')return false;if(await hasOwnerAccess(env,user))return true;await ensureOperationsSchema(env);return Boolean(await env.DB.prepare('SELECT 1 FROM finance_document_access WHERE user_id=?').bind(user.id).first())}
+
+async function mfaRoleRequired(env,user){
+  if(!user||user.role!=='supervisor')return false;
+  if(await hasOwnerAccess(env,user))return true;
+  return Boolean(await env.DB.prepare('SELECT 1 FROM finance_document_access WHERE user_id=?').bind(user.id).first());
+}
+function base32Encode(input){
+  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';let value=0,bits=0,output='';
+  for(const byte of input){value=(value<<8)|byte;bits+=8;while(bits>=5){output+=alphabet[(value>>>(bits-5))&31];bits-=5}}
+  if(bits>0)output+=alphabet[(value<<(5-bits))&31];
+  return output;
+}
+function base32Decode(input){
+  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567',value=String(input||'').replace(/[\s=]/g,'').toUpperCase();let buffer=0,bits=0,bytes=[];
+  if(!/^[A-Z2-7]{16,128}$/.test(value))throw new Error('Invalid authenticator secret.');
+  for(const character of value){const index=alphabet.indexOf(character);if(index<0)throw new Error('Invalid authenticator secret.');buffer=(buffer<<5)|index;bits+=5;if(bits>=8){bytes.push((buffer>>>(bits-8))&255);bits-=8}}
+  return new Uint8Array(bytes);
+}
+function base64UrlBytes(value){
+  const normalized=String(value||'').trim().replace(/-/g,'+').replace(/_/g,'/'),padded=normalized+'='.repeat((4-normalized.length%4)%4);
+  return Uint8Array.from(atob(padded),character=>character.charCodeAt(0));
+}
+async function mfaEncryptionKey(env){
+  try{
+    const material=base64UrlBytes(env.MFA_ENCRYPTION_KEY);
+    if(material.byteLength!==32)return null;
+    return crypto.subtle.importKey('raw',material,{name:'AES-GCM'},false,['encrypt','decrypt']);
+  }catch{return null}
+}
+async function encryptMfaSecret(env,secret){
+  const key=await mfaEncryptionKey(env);if(!key)throw new Error('MFA encryption is not configured.');
+  const iv=crypto.getRandomValues(new Uint8Array(12)),ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,encoder.encode(secret));
+  return base64(iv)+'.'+base64(ciphertext);
+}
+async function decryptMfaSecret(env,value){
+  const [ivText,ciphertextText,...extra]=String(value||'').split('.');
+  if(!ivText||!ciphertextText||extra.length)throw new Error('Stored MFA secret is invalid.');
+  const key=await mfaEncryptionKey(env);if(!key)throw new Error('MFA encryption is not configured.');
+  const plaintext=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(ivText)},key,bytes(ciphertextText));
+  return new TextDecoder().decode(plaintext);
+}
+async function totpCode(secret,counter){
+  const key=await crypto.subtle.importKey('raw',base32Decode(secret),{name:'HMAC',hash:'SHA-1'},false,['sign']);
+  const data=new Uint8Array(8),view=new DataView(data.buffer),high=Math.floor(counter/4294967296),low=counter>>>0;
+  view.setUint32(0,high);view.setUint32(4,low);
+  const digest=new Uint8Array(await crypto.subtle.sign('HMAC',key,data)),offset=digest[digest.length-1]&15;
+  const value=((digest[offset]&127)<<24)|(digest[offset+1]<<16)|(digest[offset+2]<<8)|digest[offset+3];
+  return String(value%1000000).padStart(6,'0');
+}
+async function validTotp(secret,code){
+  const supplied=String(code||'').replace(/\s/g,'');
+  if(!/^\d{6}$/.test(supplied))return false;
+  const step=Math.floor(Date.now()/30000);
+  for(let offset=-1;offset<=1;offset++)if(timingSafeEqualText(await totpCode(secret,step+offset),supplied))return true;
+  return false;
+}
+function newRecoveryCode(){
+  const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',random=crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(random,byte=>alphabet[byte%alphabet.length]).join('').replace(/^(.{4})(.{4})$/,'$1-$2');
+}
+async function createMfaRecoveryCodes(env,userId,count=10){
+  const codes=new Set();while(codes.size<count)codes.add(newRecoveryCode());
+  const values=[...codes],statements=[env.DB.prepare('DELETE FROM mfa_recovery_codes WHERE user_id=?').bind(userId)];
+  for(const code of values)statements.push(env.DB.prepare('INSERT INTO mfa_recovery_codes (user_id,code_hash) VALUES (?,?)').bind(userId,await tokenHash(code.replace(/-/g,''))));
+  await env.DB.batch(statements);
+  return values;
+}
+async function mfaStatus(env,user){
+  const required=await mfaRoleRequired(env,user),record=await env.DB.prepare('SELECT enabled FROM user_mfa WHERE user_id=?').bind(user.id).first();
+  return respond({required,enabled:Boolean(record?.enabled),configured:Boolean(await mfaEncryptionKey(env))});
+}
+async function recordMfaFailure(env,request,user,action){
+  const blocked=await tooMany(env,request,'mfa-failed',10,300,String(user.id));
+  await audit(env,user,'mfa.failed',action,null,'');
+  return blocked;
+}
+async function verifyMfaAction(request,env,user,code,action){
+  if(!await mfaRoleRequired(env,user))return respond({error:'Multi-factor authentication is required for this privileged action.'},403);
+  const record=await env.DB.prepare('SELECT secret_ciphertext,enabled FROM user_mfa WHERE user_id=?').bind(user.id).first();
+  if(!record?.enabled)return respond({error:'Set up your authenticator security code before continuing.',mfaSetupRequired:true},403);
+  const supplied=String(code||'').trim(),normalized=supplied.replace(/[\s-]/g,'').toUpperCase();
+  let valid=false;
+  if(/^\d{6}$/.test(normalized)){
+    try{valid=await validTotp(await decryptMfaSecret(env,record.secret_ciphertext),normalized)}catch(error){console.error('MFA verification failed',String(error))}
+  }else if(/^[A-Z2-9]{8}$/.test(normalized)){
+    const used=await env.DB.prepare("UPDATE mfa_recovery_codes SET used_at=CURRENT_TIMESTAMP WHERE user_id=? AND code_hash=? AND used_at IS NULL").bind(user.id,await tokenHash(normalized)).run();
+    valid=Number(used.meta?.changes||0)===1;
+  }
+  if(valid)return null;
+  if(await recordMfaFailure(env,request,user,action))return respond({error:'Too many incorrect security codes. Please wait five minutes and try again.'},429,{'Retry-After':'300'});
+  return respond({error:'Enter a valid six-digit authenticator code or unused recovery code.',mfaRequired:true},403);
+}
+async function beginMfaSetup(env,user){
+  if(!await mfaRoleRequired(env,user))return respond({error:'MFA setup is available only to Owner, Co-owner and finance-document administrator accounts.'},403);
+  if(!await mfaEncryptionKey(env))return respond({error:'MFA is not configured yet. Ask the Owner to add the MFA encryption secret.'},503);
+  const secret=base32Encode(crypto.getRandomValues(new Uint8Array(20))),ciphertext=await encryptMfaSecret(env,secret);
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO user_mfa (user_id,secret_ciphertext,enabled,updated_at) VALUES (?,?,0,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET secret_ciphertext=excluded.secret_ciphertext,enabled=0,enrolled_at=NULL,updated_at=CURRENT_TIMESTAMP").bind(user.id,ciphertext),
+    env.DB.prepare('DELETE FROM mfa_recovery_codes WHERE user_id=?').bind(user.id)
+  ]);
+  await audit(env,user,'mfa.setup_started','user',user.id,'');
+  await email(env,user.id,'TroopCloud MFA setup started','A multi-factor authenticator setup was started for your privileged TroopCloud account. If this was not you, sign in and contact the Owner immediately.',user.email,user.name);
+  return respond({secret,issuer:'TroopCloud',account:user.email,otpauthUri:'otpauth://totp/'+encodeURIComponent('TroopCloud:'+user.email)+'?secret='+secret+'&issuer=TroopCloud&period=30&digits=6'});
+}
+async function confirmMfaSetup(request,env,user){
+  if(!await mfaRoleRequired(env,user))return respond({error:'MFA setup is available only to privileged accounts.'},403);
+  const body=await request.json().catch(()=>({})),record=await env.DB.prepare('SELECT secret_ciphertext,enabled FROM user_mfa WHERE user_id=?').bind(user.id).first();
+  if(!record||record.enabled)return respond({error:'Start a new MFA setup before confirming it.'},400);
+  let valid=false;try{valid=await validTotp(await decryptMfaSecret(env,record.secret_ciphertext),body.code)}catch(error){console.error('MFA setup confirmation failed',String(error))}
+  if(!valid){if(await recordMfaFailure(env,request,user,'mfa.setup'))return respond({error:'Too many incorrect security codes. Please wait five minutes and try again.'},429,{'Retry-After':'300'});return respond({error:'Enter the current six-digit authenticator code.'},400)}
+  const recoveryCodes=await createMfaRecoveryCodes(env,user.id);
+  await env.DB.prepare("UPDATE user_mfa SET enabled=1,enrolled_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE user_id=?").bind(user.id).run();
+  await audit(env,user,'mfa.enabled','user',user.id,'');
+  await email(env,user.id,'TroopCloud MFA enabled','Multi-factor authentication is now enabled for your privileged TroopCloud account. Keep your recovery codes offline and do not share them.',user.email,user.name);
+  await push(env,user.id,'TroopCloud MFA enabled','Your privileged account now requires a security code for sensitive actions.','/');
+  return respond({ok:true,recoveryCodes});
+}
+async function regenerateMfaRecoveryCodes(request,env,user){
+  if(!await mfaRoleRequired(env,user))return respond({error:'MFA recovery codes are available only to privileged accounts.'},403);
+  const body=await request.json().catch(()=>({})),verified=await verifyMfaAction(request,env,user,body.mfaCode,'mfa.recovery_codes');
+  if(verified)return verified;
+  const recoveryCodes=await createMfaRecoveryCodes(env,user.id);
+  await audit(env,user,'mfa.recovery_codes_regenerated','user',user.id,'');
+  await email(env,user.id,'TroopCloud MFA recovery codes replaced','Your previous unused MFA recovery codes were replaced. Store the new codes offline and do not share them.',user.email,user.name);
+  await push(env,user.id,'MFA recovery codes replaced','Store your new recovery codes offline.','/');
+  return respond({ok:true,recoveryCodes});
+}
+
 async function financeDocumentAccess(env,user){await ensureOperationsSchema(env);if(!await hasOwnerAccess(env,user))return respond({error:'Owner or Co-owner access is required to manage finance-document permissions.'},403);const owner=await env.DB.prepare("SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1").first(),rows=await env.DB.prepare("SELECT u.id,u.name,u.surname,u.email,CASE WHEN u.id=? THEN 'owner' WHEN o.role='co_owner' THEN 'co_owner' WHEN f.user_id IS NOT NULL THEN 'finance_admin' ELSE 'supervisor' END access_role FROM users u LEFT JOIN owner_access o ON o.user_id=u.id LEFT JOIN finance_document_access f ON f.user_id=u.id WHERE u.role='supervisor' AND u.status='active' ORDER BY u.name,u.surname").bind(owner?.id||0).all();return respond({canManage:true,supervisors:rows.results||[]})}
 async function grantFinanceDocumentAccess(env,actor,id){await ensureOperationsSchema(env);if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required to manage finance-document permissions.'},403);const target=await env.DB.prepare("SELECT u.id,u.name,u.email,CASE WHEN o.role='co_owner' THEN 1 ELSE 0 END is_co_owner FROM users u LEFT JOIN owner_access o ON o.user_id=u.id WHERE u.id=? AND u.role='supervisor' AND u.status='active'").bind(id).first();if(!target)return respond({error:'Choose an active supervisor.'},404);if(await isOwner(env,target)||target.is_co_owner)return respond({error:'The Owner and Co-owner already have finance-document access.'},400);await env.DB.prepare("INSERT INTO finance_document_access (user_id,granted_by,granted_at) VALUES (?,?,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=CURRENT_TIMESTAMP").bind(target.id,actor.id).run();await audit(env,actor,'finance_document_access.granted','user',target.id,'Finance-document administrator granted');await email(env,target.id,'Finance document access granted','You have been authorised to process secure bank confirmation documents in TroopCloud. This access is limited to the document workflow: each download is recorded and removes the stored original.',target.email,target.name);await push(env,target.id,'Finance document access granted','You can now process secure bank confirmation documents.','/');return respond({ok:true})}
 async function revokeFinanceDocumentAccess(env,actor,id){await ensureOperationsSchema(env);if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required to manage finance-document permissions.'},403);const target=await env.DB.prepare("SELECT u.id,u.name,u.email,CASE WHEN o.role='co_owner' THEN 1 ELSE 0 END is_co_owner FROM users u LEFT JOIN owner_access o ON o.user_id=u.id WHERE u.id=? AND u.role='supervisor'").bind(id).first();if(!target)return respond({error:'Supervisor account not found.'},404);if(await isOwner(env,target)||target.is_co_owner)return respond({error:'Owner and Co-owner access is managed separately and cannot be removed here.'},400);await env.DB.prepare('DELETE FROM finance_document_access WHERE user_id=?').bind(target.id).run();await audit(env,actor,'finance_document_access.revoked','user',target.id,'Finance-document administrator removed');await email(env,target.id,'Finance document access removed','Your secure bank-confirmation document access has been removed. You can continue using your Supervisor Level operational tools, but bank confirmation documents are no longer available to your account.',target.email,target.name);return respond({ok:true})}
 async function supervisorAccounts(env,user){await ensureOperationsSchema(env);const [owner,co,supervisors,staff]=await Promise.all([isOwner(env,user),hasOwnerAccess(env,user),env.DB.prepare("SELECT u.id,u.name,u.surname,u.email,u.status,u.created_at,CASE WHEN o.role='co_owner' THEN 'co_owner' ELSE 'supervisor' END access_role FROM users u LEFT JOIN owner_access o ON o.user_id=u.id WHERE u.role='supervisor' ORDER BY u.id").all(),env.DB.prepare("SELECT id,name,surname,email,tier FROM users WHERE role='staff' AND status='active' ORDER BY name,surname").all()]);const first=await env.DB.prepare("SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1").first();return respond({ownerId:Number(first.id),isOwner:owner,canManage:co,supervisors:supervisors.results,staff:staff.results})}
-async function promoteSupervisor(env,actor,id){if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required.'},403);const staff=await env.DB.prepare("SELECT id,name,email FROM users WHERE id=? AND role='staff' AND status='active'").bind(id).first();if(!staff)return respond({error:'Choose an active staff account to promote.'},404);await env.DB.prepare("UPDATE users SET role='supervisor' WHERE id=?").bind(id).run();await email(env,id,'You are now a TroopCloud supervisor','Your account has been granted Supervisor Level access. You can now manage events, rosters, staffing requests and staff workflows in TroopCloud. This access change was made by an authorised account owner.',staff.email);await push(env,id,'Supervisor Level access granted','You can now manage events and staff in TroopCloud.','/');await audit(env,actor,'supervisor.promoted','user',id,staff.email);return respond({ok:true})}
+async function promoteSupervisor(request,env,actor,id){
+  if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required.'},403);
+  const body=await request.json().catch(()=>({})),verified=await verifyMfaAction(request,env,actor,body.mfaCode,'supervisor.promote');
+  if(verified)return verified;
+  const staff=await env.DB.prepare("SELECT id,name,email FROM users WHERE id=? AND role='staff' AND status='active'").bind(id).first();
+  if(!staff)return respond({error:'Choose an active staff account to promote.'},404);
+  await env.DB.prepare("UPDATE users SET role='supervisor' WHERE id=?").bind(id).run();
+  await email(env,id,'You are now a TroopCloud supervisor','Your account has been granted Supervisor Level access. You can now manage events, rosters, staffing requests and staff workflows in TroopCloud. This access change was made by an authorised account owner.',staff.email);await push(env,id,'Supervisor Level access granted','You can now manage events and staff in TroopCloud.','/');await audit(env,actor,'supervisor.promoted','user',id,staff.email);return respond({ok:true});
+}
 async function demoteSupervisor(env,actor,id){if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required.'},403);const owner=await env.DB.prepare("SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1").first();if(!owner||Number(owner.id)===Number(id))return respond({error:'The Owner account cannot be demoted.'},400);const supervisor=await env.DB.prepare("SELECT id,email FROM users WHERE id=? AND role='supervisor'").bind(id).first();if(!supervisor)return respond({error:'Supervisor account not found.'},404);await revokeUserEventChats(env,id,'Supervisor access removed');await env.DB.batch([env.DB.prepare("UPDATE events SET supervisor_id=? WHERE supervisor_id=? AND status IN ('open','closed') AND datetime(starts_at)>datetime('now')").bind(owner.id,id),env.DB.prepare("UPDATE users SET role='staff',tier=3 WHERE id=?").bind(id),env.DB.prepare("DELETE FROM owner_access WHERE user_id=?").bind(id),env.DB.prepare("DELETE FROM finance_document_access WHERE user_id=?").bind(id)]);await email(env,id,'Your TroopCloud access changed','Your Supervisor Level access has been removed by an authorised account owner. Your account is now a Tier 3 staff account, so you can view and request roles that match your tier but cannot manage events or staff.',supervisor.email);await audit(env,actor,'supervisor.demoted','user',id,supervisor.email);return respond({ok:true})}
 async function createCoOwnerCode(request,env,actor){if(!await isOwner(env,actor))return respond({error:'Only the Owner can create a Co-owner access code.'},403);const body=await request.json(),candidateId=Number(body.supervisorId),candidate=await env.DB.prepare("SELECT id,email FROM users WHERE id=? AND role='supervisor' AND status='active'").bind(candidateId).first();if(!candidate||candidateId===actor.id)return respond({error:'Choose another active supervisor.'},400);await ensureOperationsSchema(env);const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%100000).padStart(5,'0'),hash=await tokenHash(code),expires=new Date(Date.now()+10*60*1000).toISOString();await env.DB.prepare("DELETE FROM owner_access_codes WHERE candidate_user_id=? OR datetime(expires_at) < datetime('now')").bind(candidateId).run();await env.DB.prepare("INSERT INTO owner_access_codes (candidate_user_id,code_hash,created_by,expires_at) VALUES (?,?,?,?)").bind(candidateId,hash,actor.id,expires).run();await audit(env,actor,'co_owner.code_created','user',candidateId,'10 minute code created');return respond({code,expiresAt:expires})}
 async function claimCoOwnerCode(request,env,user){if(await tooMany(env,request,'coowner-claim',5,600,String(user.id)))return tooManyResponse();const body=await request.json(),code=String(body.code||'').replace(/\D/g,'');if(!/^\d{5}$/.test(code))return respond({error:'Enter the 5-digit access code.'},400);await ensureOperationsSchema(env);const record=await env.DB.prepare("SELECT * FROM owner_access_codes WHERE candidate_user_id=? AND code_hash=? AND used_at IS NULL AND datetime(expires_at) > datetime('now') ORDER BY id DESC LIMIT 1").bind(user.id,await tokenHash(code)).first();if(!record)return respond({error:'This access code is invalid or has expired.'},400);await env.DB.batch([env.DB.prepare("UPDATE owner_access_codes SET used_at=CURRENT_TIMESTAMP WHERE id=?").bind(record.id),env.DB.prepare("INSERT INTO owner_access (user_id,role,granted_by) VALUES (?,'co_owner',?) ON CONFLICT(user_id) DO UPDATE SET role='co_owner',granted_by=excluded.granted_by,granted_at=CURRENT_TIMESTAMP").bind(user.id,record.created_by)]);await audit(env,user,'co_owner.access_claimed','user',user.id,'');return respond({ok:true})}
@@ -471,7 +611,7 @@ async function uploadBankConfirmation(request,env,user){if(!env.DOCUMENTS)return
 async function documents(env,user){await ensureOperationsSchema(env);if(!await hasFinanceDocumentAccess(env,user))return respond({error:'Finance-document access is required.'},403);const rows=await env.DB.prepare("SELECT d.id,d.kind,d.original_name,d.size_bytes,d.status,d.uploaded_at,u.name,u.surname,u.email FROM staff_documents d JOIN users u ON u.id=d.user_id WHERE d.status='stored' ORDER BY d.uploaded_at DESC").all();return respond({configured:Boolean(env.DOCUMENTS),documents:rows.results})}
 // The file is read fully into memory (8 MB maximum) before the stored original is deleted, so a
 // failed read can no longer destroy the only copy of a payroll document.
-async function downloadDocument(request,env,user,id){if(!env.DOCUMENTS)return respond({error:'Secure document storage is not connected yet.'},503);await ensureOperationsSchema(env);if(!await hasFinanceDocumentAccess(env,user))return respond({error:'Finance-document access is required.'},403);const reason=safeText(request.headers.get('X-Document-Download-Reason'),250);if(!reason||reason.length<8)return respond({error:'Enter a short processing reason before downloading this document.'},400);const doc=await env.DB.prepare("UPDATE staff_documents SET status='downloading',download_claimed_at=CURRENT_TIMESTAMP,downloaded_by=?,download_reason=? WHERE id=? AND status='stored' RETURNING *").bind(user.id,reason,id).first();if(!doc)return respond({error:'Document is unavailable or is already being downloaded.'},404);try{const object=await env.DOCUMENTS.get(doc.object_key);if(!object){await env.DB.prepare("UPDATE staff_documents SET status='missing_deleted',deleted_at=CURRENT_TIMESTAMP WHERE id=?").bind(id).run();return respond({error:'Document no longer exists.'},404)}const data=await object.arrayBuffer();await env.DB.prepare("UPDATE staff_documents SET status='downloaded_deleted',downloaded_at=CURRENT_TIMESTAMP,deleted_at=CURRENT_TIMESTAMP WHERE id=? AND status='downloading'").bind(id).run();await env.DOCUMENTS.delete(doc.object_key);await audit(env,user,'document.downloaded_and_deleted','document',id,doc.original_name+' · '+reason);return new Response(data,{headers:{'Content-Type':doc.content_type,'Content-Disposition':'attachment; filename="'+safeFileName(doc.original_name)+'"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})}catch(error){await env.DB.prepare("UPDATE staff_documents SET status='stored',download_claimed_at=NULL,downloaded_by=NULL WHERE id=? AND status='downloading'").bind(id).run().catch(()=>{});throw error}}
+async function downloadDocument(request,env,user,id){if(!env.DOCUMENTS)return respond({error:'Secure document storage is not connected yet.'},503);await ensureOperationsSchema(env);if(!await hasFinanceDocumentAccess(env,user))return respond({error:'Finance-document access is required.'},403);const verified=await verifyMfaAction(request,env,user,request.headers.get('X-TroopCloud-MFA'),'document.download');if(verified)return verified;const reason=safeText(request.headers.get('X-Document-Download-Reason'),250);if(!reason||reason.length<8)return respond({error:'Enter a short processing reason before downloading this document.'},400);const doc=await env.DB.prepare("UPDATE staff_documents SET status='downloading',download_claimed_at=CURRENT_TIMESTAMP,downloaded_by=?,download_reason=? WHERE id=? AND status='stored' RETURNING *").bind(user.id,reason,id).first();if(!doc)return respond({error:'Document is unavailable or is already being downloaded.'},404);try{const object=await env.DOCUMENTS.get(doc.object_key);if(!object){await env.DB.prepare("UPDATE staff_documents SET status='missing_deleted',deleted_at=CURRENT_TIMESTAMP WHERE id=?").bind(id).run();return respond({error:'Document no longer exists.'},404)}const data=await object.arrayBuffer();await env.DB.prepare("UPDATE staff_documents SET status='downloaded_deleted',downloaded_at=CURRENT_TIMESTAMP,deleted_at=CURRENT_TIMESTAMP WHERE id=? AND status='downloading'").bind(id).run();await env.DOCUMENTS.delete(doc.object_key);await audit(env,user,'document.downloaded_and_deleted','document',id,doc.original_name+' · '+reason);return new Response(data,{headers:{'Content-Type':doc.content_type,'Content-Disposition':'attachment; filename="'+safeFileName(doc.original_name)+'"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}})}catch(error){await env.DB.prepare("UPDATE staff_documents SET status='stored',download_claimed_at=NULL,downloaded_by=NULL WHERE id=? AND status='downloading'").bind(id).run().catch(()=>{});throw error}}
 async function expireSecureDocuments(env){if(!env.DOCUMENTS)return;try{await ensureOperationsSchema(env);await env.DB.prepare("UPDATE staff_documents SET status='stored',download_claimed_at=NULL,downloaded_by=NULL WHERE status='downloading' AND datetime(download_claimed_at)<datetime('now','-15 minutes')").run();const stale=await env.DB.prepare("SELECT id,object_key,status FROM staff_documents WHERE status='superseded' OR (status='stored' AND uploaded_at < datetime('now','-30 days'))").all(),deleted=await env.DB.prepare("SELECT object_key FROM staff_documents WHERE status='downloaded_deleted'").all();await Promise.all([...stale.results.map(async doc=>{await env.DOCUMENTS.delete(doc.object_key);const status=doc.status==='superseded'?'superseded_deleted':'expired_deleted';await env.DB.prepare("UPDATE staff_documents SET status=?,deleted_at=CURRENT_TIMESTAMP WHERE id=?").bind(status,doc.id).run();await audit(env,null,'document.'+status,'document',doc.id,doc.status==='superseded'?'Replacement uploaded':'30 day retention reached')}),...deleted.results.map(doc=>env.DOCUMENTS.delete(doc.object_key).catch(()=>{}))])}catch(error){console.error('Secure document cleanup failed',String(error))}}
 function safeFileName(value){return String(value||'document').replace(/[^a-zA-Z0-9._ -]/g,'_').slice(0,120)}
 async function requestPasswordReset(request,env){const body=await request.json(),emailAddress=normalEmail(body.email);if(!emailAddress)return respond({error:'Enter your email address.'},400);if(await tooMany(env,request,'reset-ip',8,900)||await tooMany(env,request,'reset-email',3,900,emailAddress))return tooManyResponse();await ensureOperationsSchema(env);const user=await env.DB.prepare("SELECT id,email FROM users WHERE email=? AND status='active'").bind(emailAddress).first();if(user){const token=crypto.randomUUID()+crypto.randomUUID(),hash=await tokenHash(token),expires=new Date(Date.now()+30*60*1000).toISOString();await env.DB.prepare("DELETE FROM password_resets WHERE user_id=? OR datetime(expires_at) < datetime('now')").bind(user.id).run();await env.DB.prepare("INSERT INTO password_resets (user_id,token_hash,expires_at) VALUES (?,?,?)").bind(user.id,hash,expires).run();const link=new URL('/?reset='+encodeURIComponent(token),new URL(request.url).origin).toString();await passwordResetEmail(env,user.id,user.email,link);await audit(env,null,'password_reset.requested','user',user.id,'')};return respond({ok:true,message:'If that account exists, a password-reset email has been sent.'})}

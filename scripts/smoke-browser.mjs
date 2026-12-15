@@ -26,6 +26,11 @@ const supervisorTodayShift={id:1,hasImage:true,starts_at:now,assignment_status:'
 const todayShift={id:4,hasImage:true,title:'Unfenced shift',venue:'Harbour Hall',starts_at:now,assignment_status:'confirmed',is_supervisor:0,role_title:'Crew'};
 const unfencedEvent={id:4,hasImage:true,title:todayShift.title,venue:'Harbour Hall',call_time:now,checkin_required:false};
 const replacement={id:92,user_id:92,role_id:11,name:'Jamie',surname:'Replacement',tier:1,role_title:'Guest services',available:1,region_match:1,overlap:0};
+const notificationHistory=Array.from({length:55},(_,index)=>({
+  id:55-index,subject:'Staffing update '+(55-index),body:'An update for the crew.',created_at:now,target:{view:'shifts'}
+}));
+notificationHistory[0].target={view:'event',eventId:1};
+notificationHistory[1].target={view:'roster',eventId:1};
 const unexpectedApi=[],notFound=[];
 let documentReads=0;
 const testEmail='turnstile@example.invalid',testPassword='correct test password';
@@ -85,6 +90,13 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/profile')return json(response,{profile,shifts,rating:{attendance:4.8,readiness:4.7,service:4.9},recognition:2,supervisorFeedback:{average:4.6,responses:7}});
     if(url.pathname==='/api/events')return json(response,{events});
     if(url.pathname==='/api/my-shifts')return json(response,{shifts});
+    if(url.pathname==='/api/notifications'){
+      const all=url.searchParams.get('mode')==='all',before=Number(url.searchParams.get('before'));
+      const limit=all?50:20;
+      const matching=notificationHistory.filter(item=>!before||item.id<before);
+      const notifications=matching.slice(0,limit);
+      return json(response,{notifications,nextBefore:all&&matching.length>limit?notifications.at(-1).id:null});
+    }
     if(url.pathname==='/api/supervisor/pending')return json(response,{users:[]});
     if(url.pathname==='/api/supervisor/staff')return json(response,{staff:[]});
     if(/^\/api\/events\/(1|4)\/image$/.test(url.pathname)){
@@ -252,6 +264,30 @@ try{
   await page.locator('.supervisor-profile-dashboard').waitFor();
   await page.getByRole('button',{name:'Manage bank confirmation',exact:true}).waitFor();
   assert.match(await page.locator('.supervisor-feedback-summary').textContent()||'',/Leadership rating/);
+
+  const updates=page.getByRole('button',{name:'Notifications',exact:true});
+  await updates.click();
+  const filter=page.getByRole('combobox',{name:'Show notifications'});
+  const notificationList=page.getByRole('region',{name:'Notification history'});
+  const notificationCards=notificationList.locator('.notification-item');
+  await notificationList.locator('[data-notification-id="36"]').waitFor();
+  assert.equal(await filter.inputValue(),'recent');
+  assert.equal(await notificationCards.count(),20);
+  await filter.selectOption('all');
+  await notificationList.locator('[data-notification-id="6"]').waitFor();
+  assert.equal(await notificationCards.count(),50);
+  assert.ok(await notificationList.evaluate(list=>list.scrollHeight>list.clientHeight),'notification history scrolls');
+  await notificationList.evaluate(list=>{list.scrollTop=list.scrollHeight});
+  await notificationList.locator('[data-notification-id="1"]').waitFor();
+  assert.equal(await notificationCards.count(),55);
+  await filter.selectOption('recent');
+  await notificationList.locator('[data-notification-id="36"]').waitFor();
+  assert.equal(await notificationCards.count(),20);
+  await notificationList.locator('[data-notification-id="55"]').click();
+  await page.locator('.event-detail-hero').getByText(events[0].title,{exact:true}).waitFor();
+  await updates.click();
+  await notificationList.locator('[data-notification-id="54"]').click();
+  await page.getByRole('heading',{name:events[0].title+' roster',exact:true}).waitFor();
 
   const signIn=await browser.newPage();
   signIn.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});

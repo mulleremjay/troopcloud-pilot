@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import webpush from 'web-push';
 import worker from '../worker.js';
 
 const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
@@ -11,7 +12,7 @@ const eventId = 100;
 const userId = 1;
 
 function fixture(t, {
-  latitude=null,longitude=null,radius=null,staffTier=1,roleTier=1,confirmed=true,startsInMs=0
+  latitude=null,longitude=null,radius=null,staffTier=1,roleTier=1,confirmed=true,startsInMs=0,pushConfigured=false
 } = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
@@ -38,7 +39,9 @@ function fixture(t, {
     db.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,100,?,'confirmed')").run(eventId,userId);
   }
 
-  const env = { DB: {
+  const env = {
+    ...(pushConfigured?{VAPID_PUBLIC_KEY:'test-public',VAPID_PRIVATE_KEY:'test-private',VAPID_SUBJECT:'mailto:test@example.invalid'}:{}),
+    DB: {
     async batch(statements){
       db.exec('BEGIN');
       try{
@@ -311,4 +314,38 @@ test('attendance CSV checks access, escapes formulas and exports Johannesburg ti
   }
   const audited=db.prepare("SELECT actor_user_id FROM audit_log WHERE action='attendance.exported' AND target_type='event' AND target_id=? ORDER BY actor_user_id").all(eventId);
   assert.deepEqual(audited.map(row=>row.actor_user_id),[2,3,4,5]);
+});
+
+test('push controls target the current device and send at most three tests to the signed-in account',async t=>{
+  const {db,request,addSupervisor}=fixture(t,{pushConfigured:true});
+  addSupervisor(2);
+  const endpoints=['https://push.example.invalid/current','https://push.example.invalid/another','https://push.example.invalid/someone-else'];
+  const insert=db.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth) VALUES (?,?,'test-key','test-auth')");
+  insert.run(userId,endpoints[0]);
+  insert.run(userId,endpoints[1]);
+  insert.run(2,endpoints[2]);
+  const sent=[];
+  t.mock.method(webpush,'setVapidDetails',()=>{});
+  t.mock.method(webpush,'sendNotification',async subscription=>{
+    sent.push(subscription.endpoint);
+    return {statusCode:201};
+  });
+  const own=await (await request('/api/push/status',{endpoint:endpoints[0]})).json();
+  const other=await (await request('/api/push/status',{endpoint:endpoints[2]})).json();
+  assert.equal(own.subscribed,true);
+  assert.equal(other.subscribed,false);
+
+  for(let i=0;i<3;i++)assert.equal((await request('/api/push/test',{userId:2})).status,200);
+  assert.equal((await request('/api/push/test',{})).status,429);
+  assert.deepEqual(sent.sort(),[...Array(3).fill(endpoints[0]),...Array(3).fill(endpoints[1])].sort());
+  assert.equal(db.prepare("SELECT COUNT(*) total FROM audit_log WHERE action='push.test_requested' AND actor_user_id=?").get(userId).total,3);
+
+  assert.equal((await request('/api/push/unsubscribe',{endpoint:endpoints[0]})).status,200);
+  const current=await (await request('/api/push/status',{endpoint:endpoints[0]})).json();
+  const another=await (await request('/api/push/status',{endpoint:endpoints[1]})).json();
+  assert.equal(current.subscribed,false);
+  assert.equal(another.subscribed,true);
+  assert.equal(another.preferenceEnabled,true);
+  assert.equal((await request('/api/logout',{pushEndpoint:''})).status,200);
+  assert.equal(db.prepare('SELECT COUNT(*) total FROM push_subscriptions WHERE user_id=?').get(userId).total,1);
 });

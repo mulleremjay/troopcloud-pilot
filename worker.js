@@ -81,7 +81,8 @@ async function api(request, env, url, ctx) {
   if (method === 'POST' && path === '/api/mfa/confirm') return confirmMfaSetup(request,env,user);
   if (method === 'POST' && path === '/api/mfa/recovery-codes') return regenerateMfaRecoveryCodes(request,env,user);
   if (method === 'GET' && path === '/api/notifications') return notifications(env,user,url);
-  if (method === 'GET' && path === '/api/push/status') return pushStatus(env, user);
+  if ((method === 'GET' || method === 'POST') && path === '/api/push/status') return pushStatus(request,env,user);
+  if (method === 'POST' && path === '/api/push/test') return testPush(request,env,user);
   if (method === 'POST' && path === '/api/push/subscribe') return subscribePush(request, env, user);
   if (method === 'POST' && path === '/api/push/unsubscribe') return unsubscribePush(request, env, user);
   if (method === 'GET' && path === '/api/profile') return profile(env, user);
@@ -390,10 +391,27 @@ async function notifications(env,user,url){
 }
 
 function pushReady(env){return Boolean(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY&&env.VAPID_SUBJECT)}
-async function pushStatus(env,user){
-  
-  const [subscribed,preference]=await Promise.all([env.DB.prepare('SELECT id FROM push_subscriptions WHERE user_id=? LIMIT 1').bind(user.id).first(),env.DB.prepare('SELECT enabled FROM push_preferences WHERE user_id=?').bind(user.id).first()]);
+async function pushStatus(request,env,user){
+  const device=request.method==='POST'?(await request.json().catch(()=>({})))||{}:null;
+  const endpoint=String(device?.endpoint||'');
+  const subscriptions=env.DB.prepare('SELECT id FROM push_subscriptions WHERE user_id=?'+(device?' AND endpoint=?':'')+' LIMIT 1');
+  const [subscribed,preference]=await Promise.all([
+    subscriptions.bind(...(device?[user.id,endpoint]:[user.id])).first(),
+    env.DB.prepare('SELECT enabled FROM push_preferences WHERE user_id=?').bind(user.id).first()
+  ]);
   return respond({configured:pushReady(env),publicKey:pushReady(env)?env.VAPID_PUBLIC_KEY:null,subscribed:Boolean(subscribed),preferenceEnabled:Boolean(preference?.enabled)});
+}
+
+async function testPush(request,env,user){
+  if(!pushReady(env))return respond({error:'Push notifications are not configured yet.'},503);
+  const subscribed=await env.DB.prepare('SELECT 1 FROM push_subscriptions WHERE user_id=? LIMIT 1').bind(user.id).first();
+  if(!subscribed)return respond({error:'Turn on notifications on a device first.'},409);
+  if(await tooMany(env,request,'push-test',3,600,String(user.id))){
+    return respond({error:'You can send up to three test notifications every ten minutes.'},429);
+  }
+  await push(env,user.id,'TroopCloud test notification','Your TroopCloud notifications are working.');
+  await audit(env,user,'push.test_requested','user',user.id,'');
+  return respond({ok:true});
 }
 async function subscribePush(request,env,user){
   if(!pushReady(env))return respond({error:'Push notifications are not configured yet.'},503);
@@ -409,7 +427,7 @@ async function unsubscribePush(request,env,user){
   
   if(body.endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(user.id,String(body.endpoint)).run();
   else await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(user.id).run();
-  await env.DB.prepare("INSERT INTO push_preferences (user_id,enabled,updated_at) VALUES (?,0,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET enabled=0,updated_at=CURRENT_TIMESTAMP").bind(user.id).run();
+  await env.DB.prepare("INSERT INTO push_preferences (user_id,enabled,updated_at) VALUES (?,EXISTS(SELECT 1 FROM push_subscriptions WHERE user_id=?),CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,updated_at=CURRENT_TIMESTAMP").bind(user.id,user.id).run();
   return respond({ok:true});
 }
 // One query to find every subscription, parallel delivery, one batch to log results.
@@ -813,7 +831,7 @@ async function login(request, env) {
       
       const endpoint=String(body.pushEndpoint||'');
       if(endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(previous.id,endpoint).run();
-      else await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(previous.id).run();
+      else if(!Object.hasOwn(body,'pushEndpoint'))await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(previous.id).run();
       const oldToken=cookie(request,'tc_session');
       if(oldToken)await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await tokenHash(oldToken)).run();
     }
@@ -829,7 +847,7 @@ async function logout(request,env) {
     const endpoint=String(body.pushEndpoint||'');
     // Newer clients send this device's endpoint so signing out here keeps notifications on other devices.
     if(endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(user.id,endpoint).run();
-    else await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(user.id).run();
+    else if(!Object.hasOwn(body,'pushEndpoint'))await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(user.id).run();
   }
   if(token) await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await tokenHash(token)).run();
   return respond({ok:true},200,{ 'Set-Cookie':'tc_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0' });

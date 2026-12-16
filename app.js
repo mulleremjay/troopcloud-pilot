@@ -121,11 +121,101 @@ window.addEventListener('online',()=>{updateConnectionBanner();notice('Back onli
 updateConnectionBanner();
 const fromPushKey=value=>{const padded=value.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-value.length%4)%4),raw=atob(padded);return Uint8Array.from(raw,c=>c.charCodeAt(0))};
 async function pushEndpoint(){if(!('serviceWorker' in navigator))return '';try{const registration=await navigator.serviceWorker.getRegistration(),subscription=registration&&await registration.pushManager.getSubscription();return subscription?.endpoint||''}catch{return ''}}
-let pushUiLoading=false;
-async function restorePushPreference(status){if(!status.configured||!status.preferenceEnabled||status.subscribed||!('Notification' in window)||Notification.permission!=='granted'||!('serviceWorker' in navigator))return status;const registration=await navigator.serviceWorker.ready,subscription=await registration.pushManager.getSubscription();if(!subscription)return status;await api('/api/push/subscribe','POST',subscription.toJSON());return {...status,subscribed:true}}
-async function enablePush(button){try{const status=await api('/api/push/status');if(!status.configured){notice('Notifications are being activated. Please try again shortly.');return}if(!('Notification' in window)||!('serviceWorker' in navigator)){notice('This browser does not support push notifications.');return}if(status.subscribed){const registration=await navigator.serviceWorker.ready,subscription=await registration.pushManager.getSubscription();if(subscription){await subscription.unsubscribe();await api('/api/push/unsubscribe','POST',{endpoint:subscription.endpoint})}notice('Notifications turned off for this device.');button.textContent='Turn on notifications';return}const permission=await Notification.requestPermission();if(permission!=='granted'){notice('Notifications were not allowed. You can enable them in your browser settings.');return}const registration=await navigator.serviceWorker.ready;let subscription=await registration.pushManager.getSubscription();if(!subscription)subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:fromPushKey(status.publicKey)});await api('/api/push/subscribe','POST',subscription.toJSON());button.textContent='Notifications on ✓';notice('TroopCloud notifications are on for this device.')}catch(error){notice(error.message||'Could not set up notifications.')}}
-async function mountPushControl(){if(!state.user||pushUiLoading||document.querySelector('#pushToggle'))return;const strip=document.querySelector('.profile-strip');if(!strip)return;pushUiLoading=true;try{let status=await api('/api/push/status');status=await restorePushPreference(status);if(!document.querySelector('.profile-strip')||document.querySelector('#pushToggle'))return;const button=document.createElement('button');button.id='pushToggle';button.className='action outline';button.disabled=!status.configured;button.textContent=status.configured?(status.subscribed?'Notifications on ✓':'Turn on notifications'):'Notifications coming soon';button.title=status.configured?'Choose device notifications':'Notifications need final setup';button.onclick=()=>enablePush(button);strip.append(button)}catch{}finally{pushUiLoading=false}}
-new MutationObserver(()=>{setTimeout(mountPushControl,0);setTimeout(normalizeSupervisorProfile,0);setTimeout(injectSupervisorAccountControl,0);setTimeout(injectRefreshControl,0);setTimeout(upgradeNotificationTab,0);setTimeout(upgradeNavigationIcons,0);setTimeout(()=>{const availability=document.querySelector('#availability');if(availability)availability.onclick=availabilityManagerView},0)}).observe(root,{childList:true,subtree:true});
+const pushHomeScreenGuide='Open TroopCloud in Safari, tap Share, choose Add to Home Screen, then open TroopCloud from its icon.';
+const pushSettingsGuide='Allow notifications for TroopCloud in your browser settings, or in Settings → Notifications on iPhone, then reopen TroopCloud.';
+function pushDeviceMode(){
+  const appleMobile=typeof navigator.standalone==='boolean'||/iPad|iPhone|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  if(appleMobile&&!installedApp())return 'install';
+  if(!('Notification' in window)||!('PushManager' in window)||!('serviceWorker' in navigator))return 'unsupported';
+  return Notification.permission==='denied'?'blocked':'off';
+}
+async function devicePushStatus(restore=false){
+  const user=state.user,mode=pushDeviceMode();
+  if(mode!=='off')return {mode};
+  const registration=await navigator.serviceWorker.getRegistration?.();
+  const subscription=await registration?.pushManager?.getSubscription();
+  const status=await api('/api/push/status','POST',{endpoint:subscription?.endpoint||''});
+  if(restore&&state.user===user&&status.configured&&status.preferenceEnabled&&!status.subscribed&&subscription&&Notification.permission==='granted'){
+    await api('/api/push/subscribe','POST',subscription.toJSON());
+    status.subscribed=true;
+  }
+  return {...status,subscription,mode:status.subscribed&&subscription?'on':'off'};
+}
+async function enablePush(status){
+  if(status.mode!=='off'||!status.configured)return false;
+  const user=state.user;
+  try{
+    const permission=Notification.permission==='granted'?'granted':await Notification.requestPermission();
+    if(permission!=='granted'||state.user!==user)return false;
+    const registration=await navigator.serviceWorker.ready;
+    let subscription=await registration.pushManager.getSubscription();
+    if(state.user!==user)return false;
+    if(!subscription)subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:fromPushKey(status.publicKey)});
+    if(state.user!==user)return false;
+    await api('/api/push/subscribe','POST',subscription.toJSON());
+    notice('TroopCloud notifications are on for this device.');
+    return true;
+  }catch(error){notice(error.message||'Could not set up notifications.');return false}
+}
+function notificationSettings(){
+  return '<section class="form-section" id="notificationSettings"><p><b>Notifications:</b> <span id="devicePushStatus" role="status">Checking this device…</span></p>'+
+    '<p class="muted" id="devicePushHelp"></p><div class="profile-action-row"><button type="button" class="action" id="turnOnPush" disabled>Turn on</button>'+
+    '<button type="button" class="action outline" id="turnOffPush" disabled>Turn off</button><button type="button" class="action outline" id="testPush" disabled>Send me a test</button></div></section>';
+}
+function mountNotificationSettings(){
+  const section=document.querySelector('#notificationSettings'),user=state.user;
+  if(!section||!user)return;
+  const label=section.querySelector('#devicePushStatus'),help=section.querySelector('#devicePushHelp');
+  const on=section.querySelector('#turnOnPush'),off=section.querySelector('#turnOffPush'),test=section.querySelector('#testPush'),buttons=[on,off,test];
+  let status;
+  function render(){
+    const labels={on:'On for this device',off:'Off',blocked:'Blocked in browser settings',install:'Add TroopCloud to your Home Screen to enable (iPhone)',unsupported:'Off'};
+    label.textContent=labels[status.mode];
+    help.textContent=status.mode==='blocked'?pushSettingsGuide:status.mode==='install'?pushHomeScreenGuide:
+      status.mode==='unsupported'?'This browser does not support notifications.':status.mode==='off'&&!status.configured?'Notifications are currently unavailable.':'';
+    on.disabled=status.mode!=='off'||!status.configured;
+    off.disabled=test.disabled=status.mode!=='on';
+  }
+  async function refresh(){
+    buttons.forEach(button=>button.disabled=true);
+    try{
+      status=await devicePushStatus(true);
+      if(section.isConnected&&state.user===user)render();
+    }catch(error){
+      if(section.isConnected&&state.user===user){label.textContent='Off';help.textContent=error.message}
+    }
+  }
+  on.onclick=async()=>{
+    buttons.forEach(button=>button.disabled=true);
+    await enablePush(status);
+    if(section.isConnected&&state.user===user)await refresh();
+  };
+  off.onclick=async()=>{
+    buttons.forEach(button=>button.disabled=true);
+    if(!await tcConfirm('Turn off TroopCloud push alerts on this device?',{title:'Turn off notifications',confirmLabel:'Turn off'})){
+      render();
+      return;
+    }
+    if(!section.isConnected||state.user!==user)return;
+    try{
+      const subscription=status.subscription;
+      await subscription.unsubscribe();
+      await api('/api/push/unsubscribe','POST',{endpoint:subscription.endpoint});
+      notice('Notifications turned off for this device.');
+    }catch(error){notice(error.message)}
+    if(section.isConnected&&state.user===user)await refresh();
+  };
+  test.onclick=async()=>{
+    test.disabled=true;
+    try{
+      await api('/api/push/test','POST');
+      notice('Test notification requested. Check your subscribed devices.');
+    }catch(error){notice(error.message)}
+    finally{if(section.isConnected&&state.user===user)render()}
+  };
+  refresh();
+}
+new MutationObserver(()=>{setTimeout(normalizeSupervisorProfile,0);setTimeout(injectSupervisorAccountControl,0);setTimeout(injectRefreshControl,0);setTimeout(upgradeNotificationTab,0);setTimeout(upgradeNavigationIcons,0);setTimeout(()=>{const availability=document.querySelector('#availability');if(availability)availability.onclick=availabilityManagerView},0)}).observe(root,{childList:true,subtree:true});
 function documentDownloadReason(){return new Promise(resolve=>{document.querySelector('#documentDownloadReason')?.remove();document.body.insertAdjacentHTML('beforeend','<div class="tc-dialog-backdrop" id="documentDownloadReason" role="presentation"><section class="tc-dialog document-reason-dialog" role="dialog" aria-modal="true" aria-labelledby="documentReasonTitle"><h2 id="documentReasonTitle">Download secure document</h2><p>State why this bank confirmation is needed. The download is recorded; the encrypted original remains available for one 24-hour retry window, then is deleted.</p><label>Processing reason<textarea id="documentReasonInput" maxlength="250" required placeholder="For example: Verified banking details for payment processing"></textarea></label><div><button class="back" type="button" id="cancelDocumentDownload">Cancel</button><button class="action" type="button" id="confirmDocumentDownload">Download once</button></div></section></div>');const dialog=document.querySelector('#documentDownloadReason'),input=document.querySelector('#documentReasonInput'),finish=value=>{dialog.remove();resolve(value)};document.querySelector('#cancelDocumentDownload').onclick=()=>finish('');document.querySelector('#confirmDocumentDownload').onclick=()=>{const value=input.value.trim();if(value.length<8){notice('Enter a short processing reason before downloading.');input.focus();return}finish(value)};dialog.addEventListener('click',event=>{if(event.target===dialog)finish('')});input.focus()})}
 document.addEventListener('click',async event=>{const link=event.target.closest('a[href^="/api/supervisor/documents/"][href$="/download"]');if(!link||link.getAttribute('aria-disabled')==='true')return;event.preventDefault();const reason=await documentDownloadReason();if(!reason)return;const mfaCode=await mfaCodeFor('Enter your authenticator code or an unused recovery code to download this bank confirmation.');if(mfaCode===null)return;link.setAttribute('aria-disabled','true');link.textContent='Downloading…';try{const response=await fetch(link.href,{headers:{'X-Document-Download-Reason':reason,'X-TroopCloud-MFA':mfaCode}});if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Download failed.')}const file=await response.blob(),download=Object.assign(document.createElement('a'),{href:URL.createObjectURL(file),download:'bank-confirmation'});document.body.append(download);download.click();download.remove();setTimeout(()=>URL.revokeObjectURL(download.href),1000);link.classList.add('document-downloaded');link.textContent='Downloaded'}catch(error){link.removeAttribute('aria-disabled');link.textContent='Try download again';notice(error.message||'Download failed.')}});
 
@@ -221,7 +311,7 @@ function setupForm(){document.querySelector('#authBody').innerHTML=h(['<form id=
 function tabs(id){document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.id===id))}
 async function load(){const [profile,d]=await Promise.all([api('/api/profile'),api('/api/events')]);saveOfflineShifts(profile.shifts);if(!profile.profile.profile_completed){manageProfile(profile.profile);return}state.events=d.events;home()}
 function deploymentRecoveryScreen(attempt){root.innerHTML=h(['<section class="form-page tc-deployment-recovery"><div class="form-head"><div class="logo"><i>✦</i>TroopCloud</div><span class="tc-recovery-spinner" aria-hidden="true"></span><h1>Updating TroopCloud…</h1><p>We are safely reconnecting your dashboard. Your account remains signed in.</p><small>Connection check ',String(attempt),' of 3</small></div></section>'])}
-async function openDashboard(){let lastError;for(let attempt=1;attempt<=3;attempt++){try{await load();return}catch(error){if(error?.sessionExpired)return;lastError=error;if(attempt===3||!isTransientApiError(error)||navigator.onLine===false)break;deploymentRecoveryScreen(attempt);await pause([1200,2500][attempt-1]||2500)}}console.error('Dashboard load failed',lastError);root.innerHTML=h(['<section class="form-page"><div class="form-head"><div class="logo"><i>✦</i>TroopCloud</div><h1>You are signed in</h1><p>We could not load your dashboard just yet. Your session is still secure — please try again.</p><div class="form-actions"><button class="action" id="retryDashboard">Try again</button><button class="back" type="button" id="signOutAfterLoadFail">Sign out</button></div></div></section>']);document.querySelector('#retryDashboard').onclick=()=>openDashboard();document.querySelector('#signOutAfterLoadFail').onclick=async()=>{try{await api('/api/logout','POST',{pushEndpoint:await pushEndpoint()})}catch{}state.user=null;auth()}}
+async function openDashboard(){let lastError;for(let attempt=1;attempt<=3;attempt++){try{await load();if(pushDeviceMode()==='off'&&Notification.permission==='granted')devicePushStatus(true).catch(()=>{});return}catch(error){if(error?.sessionExpired)return;lastError=error;if(attempt===3||!isTransientApiError(error)||navigator.onLine===false)break;deploymentRecoveryScreen(attempt);await pause([1200,2500][attempt-1]||2500)}}console.error('Dashboard load failed',lastError);root.innerHTML=h(['<section class="form-page"><div class="form-head"><div class="logo"><i>✦</i>TroopCloud</div><h1>You are signed in</h1><p>We could not load your dashboard just yet. Your session is still secure — please try again.</p><div class="form-actions"><button class="action" id="retryDashboard">Try again</button><button class="back" type="button" id="signOutAfterLoadFail">Sign out</button></div></div></section>']);document.querySelector('#retryDashboard').onclick=()=>openDashboard();document.querySelector('#signOutAfterLoadFail').onclick=async()=>{try{await api('/api/logout','POST',{pushEndpoint:await pushEndpoint()})}catch{}state.user=null;auth()}}
 function profileForm(p={}){root.innerHTML='<section class="form-page"><div class="form-head"><div class="logo"><i>✦</i>TroopCloud</div><h1>Complete your staffing profile</h1><p>This helps supervisors plan safe, suitable event teams. You can update these details with a supervisor later.</p></div><form id="profileForm"><section class="form-section"><h2>Work readiness</h2><p>Tell us what is useful when assigning event shifts.</p><div class="form-grid"><label>Region<select required name="region"><option value="">Select your area</option><option>Cape Town</option><option>Johannesburg</option><option>Pretoria</option><option>Durban</option><option>Other</option></select><span class="field-help">Which area are you happy to work in?</span></label><label>Do you have your own transport?<select required name="hasTransport"><option value="">Select</option><option value="yes">Yes</option><option value="no">No</option></select><span class="field-help">This helps with early, late or remote shifts.</span></label><label class="full">Event experience<textarea name="experience" maxlength="1200" placeholder="Briefly describe events or customer-service work you have done."></textarea><span class="field-help">Leave blank if this will be your first event role.</span></label></div></section><section class="form-section"><h2>Emergency contact</h2><p>Used only if something happens while you are working an event.</p><div class="form-grid"><label>Contact name<input required name="emergencyName" value="'+(p.emergency_name||'')+'"></label><label>Contact phone number<input required name="emergencyPhone" value="'+(p.emergency_phone||'')+'"></label></div></section><section class="form-section"><h2>Working with TroopCloud</h2><div class="policy"><strong>Supervisor ratings and conduct</strong>5 — Trooper standard: consistently reliable, proactive and excellent with guests.<br>4 — Strong: dependable and goes the extra mile.<br>3 — Reliable: completes the role as required.<br>2 — Development needed: needs support, training or consistency.<br>1 — Not ready for future shifts at this stage.<br><br>Ratings guide future assignments. You may ask a supervisor for feedback and development guidance.</div><label class="check"><input required type="checkbox" name="termsAccepted"><span>I understand the rating approach and will follow confirmed-shift cancellation requirements.</span></label></section><button class="action">Save staffing profile</button></form></section>';let form=document.querySelector('#profileForm');form.region.value=p.region||'';form.hasTransport.value=p.has_transport===1?'yes':p.has_transport===0&&p.region?'no':'';form.onsubmit=async e=>{e.preventDefault();let f=new FormData(form);try{await api('/api/profile','POST',{region:f.get('region'),hasTransport:f.get('hasTransport')==='yes',emergencyName:f.get('emergencyName'),emergencyPhone:f.get('emergencyPhone'),experience:f.get('experience'),termsAccepted:f.get('termsAccepted')==='on'});notice('Staffing profile saved.');await load()}catch(x){notice(x.message)}}}
 function ratingMood(rating){let scores=[rating.attendance,rating.readiness,rating.service].filter(Number),avg=scores.length?scores.reduce((a,b)=>a+Number(b),0)/scores.length:0;if(!avg)return{emoji:'🌱',label:'Building your record',tone:''};if(avg>=4.5)return{emoji:'🤩',label:'Trooper standard',tone:''};if(avg>=3.5)return{emoji:'😊',label:'Strong and dependable',tone:''};if(avg>=2.5)return{emoji:'🙂',label:'Steady progress',tone:'warn'};if(avg>=1.5)return{emoji:'😕',label:'Needs support',tone:'warn'};return{emoji:'⚠️',label:'Needs attention',tone:'alert'}}
 function bindInstall(){const button=document.querySelector('#installApp');if(!button||installedApp())return;if(/iphone|ipad|ipod/i.test(navigator.userAgent)){button.onclick=()=>notice('On iPhone: open TroopCloud in Safari, tap Share, then Add to Home Screen.');return}button.onclick=async()=>{if(!pwaPrompt){notice('Open your browser menu and choose Install app or Add to Home screen.');return}pwaPrompt.prompt();await pwaPrompt.userChoice;pwaPrompt=null}}

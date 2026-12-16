@@ -8,7 +8,8 @@ const browserFiles = [
   'troopcloud-event-day.js',
   'troopcloud-supervisor-polish.js',
   'troopcloud-recording-polish.js',
-  'troopcloud-manage-workspace.js'
+  'troopcloud-manage-workspace.js',
+  'troopcloud-incidents.js'
 ];
 const rules = {
   'no-undef': 'error',

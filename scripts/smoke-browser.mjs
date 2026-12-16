@@ -35,6 +35,8 @@ const notificationHistory=Array.from({length:55},(_,index)=>({
 notificationHistory[0].target={view:'event',eventId:1};
 notificationHistory[1].target={view:'roster',eventId:1};
 const unexpectedApi=[],notFound=[];
+const incidents=[];
+const incidentText=value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 let documentReads=0;
 const testEmail='turnstile@example.invalid',testPassword='correct test password';
 const salt=Buffer.alloc(16,1),loginUser={
@@ -76,6 +78,11 @@ globalThis.fetch=async(input,options)=>{
 };
 const mime={'.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.html':'text/html; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.webmanifest':'application/manifest+json'};
 const json=(response,payload,status=200)=>{response.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});response.end(JSON.stringify(payload));};
+async function readRequest(request){
+  const chunks=[];
+  for await(const chunk of request)chunks.push(chunk);
+  return Buffer.concat(chunks).toString();
+}
 const photo='<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#071d49"/></svg>';
 
 const server=createServer(async(request,response)=>{
@@ -93,6 +100,51 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/profile')return json(response,{profile,shifts,rating:{attendance:4.8,readiness:4.7,service:4.9},recognition:2,supervisorFeedback:{average:4.6,responses:7}});
     if(url.pathname==='/api/events')return json(response,{events});
     if(url.pathname==='/api/my-shifts')return json(response,{shifts});
+    if(url.pathname==='/api/incidents'&&request.method==='POST'){
+      const body=JSON.parse(await readRequest(request));
+      const id=incidents.length+1;
+      incidents.unshift({
+        ...body,id,reported_by:staffUser.id,status:'open',created_at:now,
+        title:incidentText(body.title),description:incidentText(body.description),
+        event_title:body.eventId===4?todayShift.title:body.eventId===1?events[0].title:null,
+        assignee:{name:'Sam',surname:'Supervisor',mobile:'0821234567'},
+        timeline:[{body:'Incident reported.',created_at:now}]
+      });
+      return json(response,{ok:true,id,status:'open'},201);
+    }
+    if(url.pathname==='/api/incidents/mine')return json(response,{incidents,nextBefore:null});
+    const incidentRoute=url.pathname.match(/^\/api\/incidents\/(\d+)(?:\/(notes|reopen|photo))?$/);
+    if(incidentRoute){
+      const incident=incidents.find(item=>item.id===Number(incidentRoute[1]));
+      if(!incident)return json(response,{error:'Incident not found.'},404);
+      const action=incidentRoute[2];
+      if(action==='photo'&&request.method==='POST'){
+        assert.match(request.headers['content-type'],/^multipart\/form-data; boundary=/);
+        assert.match(await readRequest(request),/name="photo"; filename="incident.png"/);
+        incident.hasPhoto=true;
+        return json(response,{ok:true},201);
+      }
+      if(action==='photo'){
+        response.writeHead(200,{'Content-Type':'image/svg+xml'});
+        response.end(photo);
+        return;
+      }
+      if(action==='notes'){
+        const {body}=JSON.parse(await readRequest(request));
+        incident.timeline.push({body:incidentText(body),author:staffUser,created_at:now});
+        return json(response,{ok:true},201);
+      }
+      if(action==='reopen'){
+        incident.status='open';
+        incident.resolved_at=null;
+        incident.timeline.push({body:'Incident reopened.',created_at:now});
+        return json(response,{ok:true,status:'open'});
+      }
+      return json(response,{incident});
+    }
+    if(url.pathname==='/api/events/1/messages')return json(response,{
+      messages:[],presence:[{user_id:staffUser.id,name:staffUser.name,surname:staffUser.surname,status:'available'}],readOnly:true
+    });
     if(url.pathname==='/api/notifications'){
       const all=url.searchParams.get('mode')==='all',before=Number(url.searchParams.get('before'));
       const limit=all?50:20;
@@ -501,6 +553,102 @@ try{
   await staffPage.getByRole('button',{name:'Add to calendar',exact:true}).click();
   const calendarContents=await readFile(await (await calendarDownload).path(),'utf8');
   assert.ok(calendarContents.includes('DTEND:'+eventEnd.replace(/[-:]/g,'').replace(/\.\d{3}Z/,'Z')));
+
+  await staffPage.locator('#tcBack').click();
+  await staffPage.getByRole('button',{name:'Today',exact:true}).click();
+  await staffPage.locator('.tc-today-card').getByRole('button',{name:'Report an issue',exact:true}).click();
+  const report=staffPage.locator('#incidentReport');
+  assert.equal(await report.getByLabel('Event',{exact:true}).inputValue(),'4');
+  assert.equal(await report.locator('#incidentSafety').isVisible(),false);
+  await report.getByLabel('Category').selectOption({label:'Safety & security'});
+  await report.getByText('If anyone is in danger, call 10111 (police) or 10177 (ambulance), or 112 from a mobile, first.',{exact:true}).waitFor();
+  await report.getByRole('radio',{name:'Critical – work has stopped or there is a safety risk',exact:true}).check();
+  await report.getByLabel('Short title').fill('Queue barrier <loose>');
+  await report.getByLabel('What happened').fill('Barrier came loose near the entrance.');
+  await report.getByLabel('Location').fill('Main entrance');
+  await report.locator('input[type="file"]').setInputFiles({
+    name:'incident.png',mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=','base64')
+  });
+  await report.getByRole('button',{name:'Submit report'}).click();
+  await staffPage.getByRole('heading',{name:'Incident #1 reported'}).waitFor();
+  assert.equal(incidents.find(item=>item.id===1)?.eventId,4);
+  await staffPage.getByRole('button',{name:'View incident',exact:true}).click();
+  await staffPage.getByRole('heading',{name:'Queue barrier <loose>',exact:true}).waitFor();
+  await staffPage.getByRole('img',{name:'Photo attached to incident #1'}).waitFor();
+
+  await staffPage.locator('[data-view="home"]').click();
+  const homeReport=staffPage.locator('.profile-strip').getByRole('button',{name:'Report an issue'});
+  await homeReport.click();
+  assert.equal(await report.getByLabel('Event',{exact:true}).inputValue(),'');
+  await staffPage.getByRole('button',{name:/Back to events/}).click();
+  const detailsButton=staffPage.locator('[data-event-details="1"]');
+  await detailsButton.click();
+  await staffPage.locator('.event-detail').waitFor();
+  assert.equal(await staffPage.locator('.event-detail [data-report-issue]').count(),0);
+  await staffPage.getByRole('button',{name:/Back to Upcoming Events/}).click();
+  await staffPage.route('**/api/events/1',async route=>{
+    const {event}=await (await route.fetch()).json();
+    await route.fulfill({json:{event:{...event,assignment:{status:'confirmed'}}}});
+  });
+  await detailsButton.click();
+  await staffPage.locator('.event-detail').getByRole('button',{name:'Report an issue'}).click();
+  assert.equal(await report.getByLabel('Event',{exact:true}).inputValue(),'1');
+  await staffPage.getByRole('button',{name:/Back to event details/}).click();
+  await staffPage.getByRole('button',{name:/Back to Upcoming Events/}).click();
+  await staffPage.route('**/api/events',route=>route.fulfill({
+    json:{events:events.map(event=>event.id===1?{...event,myStatus:'confirmed'}:event)}
+  }));
+  await staffPage.locator('#refreshLive').click();
+  await staffPage.routeWebSocket('**/api/events/1/chat/live',()=>{});
+  await staffPage.getByRole('button',{name:'Chat with peers for Open board event'}).click();
+  const chatReport=staffPage.locator('.chat-header').getByRole('button',{name:'Report an issue'});
+  for(const width of [430,320]){
+    await staffPage.setViewportSize({width,height:932});
+    const bounds=await chatReport.boundingBox();
+    assert.ok(bounds.x>=0&&bounds.x+bounds.width<=width,'chat reporting should fit at '+width+'px');
+  }
+  await chatReport.click();
+  const reportEvent=report.getByLabel('Event',{exact:true});
+  assert.equal(await reportEvent.inputValue(),'1');
+  await reportEvent.selectOption({label:'Not event related'});
+  await report.getByLabel('Category').selectOption({label:'Equipment'});
+  await report.getByRole('radio',{name:'Can wait until after the event',exact:true}).check();
+  await report.getByLabel('Short title').fill('Spare radio charger');
+  await report.getByLabel('What happened').fill('One of the spare chargers is missing.');
+  await report.getByLabel('Location').fill('Equipment desk');
+  await report.getByRole('button',{name:'Submit report'}).click();
+  await staffPage.getByRole('heading',{name:'Incident #2 reported'}).waitFor();
+  assert.equal(incidents.find(item=>item.id===2)?.eventId,null);
+
+  await staffPage.locator('[data-view="home"]').click();
+  await staffPage.getByRole('button',{name:'View profile',exact:true}).click();
+  const mine=staffPage.locator('#myIncidents');
+  await mine.getByRole('button',{name:/Spare radio charger/}).waitFor();
+  const barrier=mine.getByRole('button',{name:/Queue barrier <loose>/});
+  assert.equal(await barrier.locator('.tc-status-chip.is-pending').textContent(),'Open');
+  await barrier.click();
+  await staffPage.getByRole('heading',{name:'Timeline'}).waitFor();
+  assert.equal(await staffPage.getByRole('link',{name:'WhatsApp'}).getAttribute('href'),'https://wa.me/27821234567');
+  assert.equal(await staffPage.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:+27821234567');
+  await staffPage.getByRole('textbox',{name:'Note',exact:true}).fill('Barrier moved & secured.');
+  await staffPage.getByRole('button',{name:'Add a note',exact:true}).click();
+  await staffPage.locator('.incident-timeline').getByText('Barrier moved & secured.',{exact:true}).waitFor();
+
+  const charger=incidents.find(item=>item.id===2);
+  charger.status='resolved';
+  charger.resolved_at=new Date().toISOString();
+  notificationHistory.unshift({id:56,subject:'Incident resolved #2',body:'Your incident has an update.',created_at:now,target:{view:'incident',incidentId:2}});
+  await staffPage.getByRole('button',{name:'Notifications',exact:true}).click();
+  await staffPage.getByRole('button',{name:/Incident resolved #2/}).click();
+  await staffPage.getByRole('heading',{name:'Spare radio charger',exact:true}).waitFor();
+  await staffPage.getByRole('button',{name:'Reopen',exact:true}).click();
+  await staffPage.locator('.incident-timeline').getByText('Incident reopened.',{exact:true}).waitFor();
+  charger.status='resolved';
+  charger.resolved_at=new Date(Date.now()-49*60*60*1000).toISOString();
+  await staffPage.goto(origin+'/?view=incident&incidentId=2');
+  await staffPage.getByRole('heading',{name:'Spare radio charger',exact:true}).waitFor();
+  assert.equal(await staffPage.getByRole('button',{name:'Reopen',exact:true}).count(),0);
 
   await page.waitForTimeout(100);
   assert.deepEqual(unexpectedApi,[], 'unexpected API requests');

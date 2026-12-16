@@ -1,6 +1,5 @@
 /* Recording-confirmed display refinements. Does not alter navigation or app data. */
-(()=>{
-  const root=document.querySelector('#app');
+function polishRenderedShifts(scope){
   const tones=new Map([
     ['requested','is-pending'],['pending','is-pending'],['standby','is-pending'],
     ['confirmed',''],['declined','is-cancelled'],['cancelled','is-cancelled']
@@ -19,7 +18,19 @@
     node.classList.add('tc-status-chip');
     if(tone)node.classList.add(tone);
   };
-  const requestReason=button=>{
+  scope.querySelectorAll('.shift>div>span').forEach(node=>{
+    if(node.dataset.tcFriendly)return;
+    const next=friendlyDate(node.textContent);
+    if(next!==node.textContent){node.textContent=next;node.dataset.tcFriendly='true';node.classList.add('tc-friendly-date')}
+  });
+  scope.querySelectorAll('.shift > span').forEach(node=>{
+    if(node.children.length===0)styleStatus(node);
+    node.querySelectorAll('small').forEach(styleStatus);
+  });
+}
+
+function polishEventRequestReasons(scope){
+  scope.querySelectorAll('[data-join]').forEach(button=>{
     if(!button.disabled)return;
     const event=state?.events?.find(item=>String(item.id)===String(button.dataset.event));
     const role=button.closest('.role');
@@ -30,21 +41,5 @@
     let label=role?.querySelector('.tc-role-why');
     if(!label&&role){label=document.createElement('small');label.className='tc-role-why';button.insertAdjacentElement('beforebegin',label)}
     if(label&&label.textContent!==reason)label.textContent=reason;
-  };
-  const refresh=()=>{
-    root.querySelectorAll('.shift>div>span').forEach(node=>{
-      if(node.dataset.tcFriendly)return;
-      const next=friendlyDate(node.textContent);
-      if(next!==node.textContent){node.textContent=next;node.dataset.tcFriendly='true';node.classList.add('tc-friendly-date')}
-    });
-    root.querySelectorAll('.shift > span').forEach(node=>{
-      if(node.children.length===0)styleStatus(node);
-      node.querySelectorAll('small').forEach(styleStatus);
-    });
-    root.querySelectorAll('.event-upcoming [data-join]').forEach(requestReason);
-  };
-  let queued=false;
-  const schedule=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;refresh()})};
-  new MutationObserver(schedule).observe(root,{childList:true,subtree:true});
-  refresh();
-})();
+  });
+}

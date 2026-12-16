@@ -134,6 +134,29 @@ test('shift and calendar cards advertise only event images the staff member can 
   await checkImages(false);
 });
 
+test('Today includes unfinished checkouts from completed events and provides only authorised contact data', async t => {
+  const {db,request,addSupervisor}=fixture(t,{latitude:-33.92,longitude:18.42,radius:120});
+  addSupervisor(7);
+  db.prepare("UPDATE users SET mobile='0821234567' WHERE id=7").run();
+  db.prepare("UPDATE events SET supervisor_id=7,status='completed',starts_at='2026-12-14T20:00:00Z',ends_at='2026-12-15T01:00:00Z' WHERE id=?").run(eventId);
+  db.prepare("INSERT INTO attendance (event_id,user_id,status,recorded_by,checked_in_at) VALUES (?,?,'checked_in',?,'2026-12-14 19:55:00')")
+    .run(eventId,userId,userId);
+
+  const today=await (await request('/api/calendar?view=today')).json();
+  assert.equal(today.shifts.length,1);
+  assert.equal(today.shifts[0].status,'completed');
+  assert.equal(today.shifts[0].supervisor_mobile,'0821234567');
+  assert.equal(today.shifts[0].checkin_required,true);
+  assert.ok(!Object.hasOwn(today.shifts[0],'checkin_lat'));
+  assert.equal((await (await request('/api/calendar')).json()).shifts.length,0);
+  const checkout=await request('/check-out',{});
+  assert.equal(checkout.status,200);
+  assert.equal((await (await request('/api/calendar?view=today')).json()).shifts.length,0);
+  db.prepare("UPDATE events SET status='open' WHERE id=?").run(eventId);
+  db.prepare("UPDATE shift_assignments SET status='requested' WHERE event_id=?").run(eventId);
+  assert.equal((await (await request('/api/calendar?view=today')).json()).shifts.length,0);
+});
+
 test('notifications show the latest 20 and page through all history for the signed-in person', async t => {
   const {db,request}=fixture(t);
   const insert=db.prepare("INSERT INTO notification_log (user_id,channel,subject,body) VALUES (?,'email',?,'Test notification')");

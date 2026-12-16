@@ -303,6 +303,11 @@ function incidentFacts(fields) {
 }
 
 function incidentDetailsSection(incident, id) {
+  const delivery = incident.escalationDelivery;
+  const deliveryStatus = delivery?.status === 'accepted'
+    ? 'Accepted by '+(delivery.channel === 'email' ? 'email' : 'push')+' provider'
+    : {pending:'Pending delivery',failed:'No provider accepted the alert',cancelled:'Stopped after status changed',
+      unverified:'Delivery unverified'}[delivery?.status];
   const details = incidentFacts([
     ['Category',esc(incidentCategories[incident.category] || 'Other')],
     ['Priority',incidentPriorities[incident.priority]?.label || 'Unknown'],
@@ -313,7 +318,10 @@ function incidentDetailsSection(incident, id) {
     ['Acknowledged',incidentTime(incident.acknowledged_at)],
     ['Resolved',incidentTime(incident.resolved_at)],
     ['Resolution',incidentText(incident.resolution)],
-    ['Fixed by',incidentPersonName(incident.fixedBy) || incidentText(incident.fixed_by_text)]
+    ['Fixed by',incidentPersonName(incident.fixedBy) || incidentText(incident.fixed_by_text)],
+    ['Escalation delivery',deliveryStatus],
+    ['Delivery attempts',delivery?.attempts ? esc(delivery.attempts) : ''],
+    ['Next retry',delivery?.status === 'pending' && delivery.attempts ? incidentTime(delivery.next_attempt_at) : '']
   ]);
   return '<section class="form-section"><h2>'+incidentText(incident.title)+'</h2>'+incidentStatusChip(incident.status)+details+
     (incident.hasPhoto ? '<img class="incident-photo" src="/api/incidents/'+id+'/photo" alt="Photo attached to incident #'+id+'">' : '')+

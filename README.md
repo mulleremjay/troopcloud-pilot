@@ -14,7 +14,7 @@ TroopCloud is a Cloudflare Worker + D1 staffing app for event teams: approval-ga
 | Build preparation and verification | `scripts/prepare-public.mjs`, then `scripts/verify-build.mjs` (run on install) |
 | Database | `schema.sql` for a new database; migration files only for an existing deployment |
 
-Cloudflare bindings (`wrangler.jsonc`): D1 `DB`, R2 `DOCUMENTS`, Durable Object `EVENT_CHAT`, static assets `ASSETS`, a daily maintenance cron at 02:00 UTC plus a five-minute operational cron for timed chat-break expiry; these handle document expiry, call-time reminders, session/code clean-up and overdue-break escalation.
+Cloudflare bindings (`wrangler.jsonc`): D1 `DB`, R2 `DOCUMENTS`, Durable Object `EVENT_CHAT`, and static assets `ASSETS`. The daily job at 02:00 UTC cleans up expired data. The five-minute job handles chat breaks, call-time reminders, critical incident escalation and bank-document expiry.
 
 ## Deploy
 
@@ -56,10 +56,11 @@ Bump `RELEASE_ID` in `release.mjs`, then run `bun install --frozen-lockfile`. Th
 - Session tokens are stored only as hashes. Deactivating or deleting an account ends its sessions immediately.
 - Failed login attempts (not successful attempts) trigger Cloudflare Turnstile after five failures; this is a challenge, not an account lockout.
 - Owner, Co-owner and finance-document administrator accounts use encrypted TOTP MFA plus one-use recovery codes for document downloads and supervisor promotions.
+- Permanent staff deletion requires Owner or Co-owner access and a fresh MFA check. Replacing an enrolled authenticator requires verification with the existing authenticator or a recovery code.
 - Registration codes, password reset, setup and co-owner codes are rate limited.
 - Names, phone numbers, event text and similar input reject `<` and `>`; supervisor-only screens also HTML-escape server text. Static responses receive anti-framing, MIME-sniffing, referrer and permissions headers and a strict Content-Security-Policy via `_headers`.
 - Cross-site POST/DELETE requests and cross-site WebSocket connections are refused.
-- Payroll documents can be downloaded by an authorised finance administrator. After the first successful download, the encrypted file remains available for a 24-hour retry window, then is deleted; unprocessed files expire after 30 days.
+- Payroll documents can be downloaded by an authorised finance administrator. Retry access expires 24 hours after the first download, and unprocessed files expire after 30 days. The five-minute cleanup job deletes expired files and retries unsuccessful deletions.
 
 ## Testing order
 

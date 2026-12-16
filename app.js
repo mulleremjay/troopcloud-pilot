@@ -166,6 +166,7 @@ async function api(path,method='GET',body){
         if(r.status===401&&state.user){
           error.sessionExpired=true;
           state.user=null;
+          clearOfflineShifts();
           auth();
           notice('Your session expired. Please sign in again.');
         }
@@ -729,4 +730,49 @@ function supervisorAccountRow(person,{ownerId,canManage}){
     ' · '+role+'</small></span>'+(actions?'<span>'+actions+'</span>':'')+'</div>';
 }
 async function supervisorAccounts(){try{const [d,finance,mfa]=await Promise.all([api('/api/supervisor/accounts'),api('/api/supervisor/finance-document-access').catch(()=>null),api('/api/mfa/status').catch(()=>({required:false,enabled:false,configured:false}))]),supervisors=d.supervisors.map(s=>supervisorAccountRow(s,d)).join(''),staff=d.staff.map(s=>'<option value="'+s.id+'">'+s.name+' '+s.surname+' · Tier '+s.tier+'</option>').join(''),eligible=d.supervisors.filter(s=>s.id!==d.ownerId&&s.access_role!=='co_owner').map(s=>'<option value="'+s.id+'">'+s.name+' '+s.surname+'</option>').join(''),mfaTools=mfa.required?'<section class="form-section"><h2>Security code</h2><p class="muted">'+(mfa.enabled?'Your privileged account requires a six-digit authenticator code before document downloads and supervisor promotions.':'Set up an authenticator and save recovery codes before using sensitive controls.')+'</p><button class="action outline" id="setupMfa">'+(mfa.enabled?'Replace authenticator setup':'Set up security code')+'</button>'+(mfa.enabled?' <button class="action outline" id="renewMfaRecovery">Generate new recovery codes</button>':'')+'</section>':'',manage=d.canManage?'<section class="form-section"><h2>Promote an existing staff member</h2><p class="muted">The person must first have an active TroopCloud staff account.</p><form id="promoteSupervisor"><select required name="staff"><option value="">Choose staff member</option>'+staff+'</select><button class="action">Grant Supervisor Level</button></form></section>':'',ownerTools=d.isOwner?'<section class="form-section"><h2>Grant Co-owner access</h2><p class="muted">Create a 5-digit code for a trusted supervisor. It expires after 10 minutes and they must enter it while signed in.</p><form id="createCoOwner"><select required name="supervisor"><option value="">Choose supervisor</option>'+eligible+'</select><button class="action">Create 5-digit code</button></form><button class="action outline" id="recoveryCodes">Generate emergency recovery codes</button></section>':'',financePeople=(finance?.supervisors||[]),financeEligible=financePeople.filter(s=>s.access_role==='supervisor').map(s=>'<option value="'+s.id+'">'+s.name+' '+s.surname+'</option>').join(''),financeAdmins=financePeople.filter(s=>s.access_role==='finance_admin').map(s=>'<div class="shift"><span><b>'+s.name+' '+s.surname+'</b><br><small>'+s.email+' · Finance-document administrator</small></span><button class="action outline" data-remove-finance="'+s.id+'">Remove access</button></div>').join('')||'<p class="muted">No additional finance-document administrators have been authorised.</p>',financeTools=finance?.canManage?'<section class="form-section"><h2>Finance document access</h2><p class="muted">The Owner and Co-owner always have access. Authorise only trusted supervisors who process bank confirmations. Every download is logged; the encrypted original is deleted 24 hours after the first download.</p><div class="finance-admin-list">'+financeAdmins+'</div><form id="grantFinanceAccess"><select required name="supervisor"><option value="">Choose supervisor</option>'+financeEligible+'</select><button class="action">Grant document access</button></form></section>':'',claim=!d.canManage?'<section class="form-section"><h2>Claim emergency access</h2><p class="muted">Enter a 5-digit code supplied by the Owner, or an emergency recovery code stored offline.</p><form id="claimCoOwner"><label>5-digit access code<input required inputmode="numeric" maxlength="5" name="code"></label><button class="action">Claim Co-owner access</button></form><form id="recoverCoOwner"><label>Emergency recovery code<input required name="code"></label><button class="action outline">Use recovery code</button></form></section>':'';shell('<button class="back" id="back">← Back</button><section class="form-page supervisor-accounts-page"><div class="form-head"><h1>Supervisor accounts</h1><p>Owner and Co-owner access protects continuity while keeping control auditable.</p></div><section class="form-section"><h2>Current supervisors</h2>'+supervisors+'</section>'+mfaTools+manage+ownerTools+financeTools+claim+'</section>');document.querySelector('#back').onclick=home;if(document.querySelector('#setupMfa'))document.querySelector('#setupMfa').onclick=async()=>{if(await setupMfa())supervisorAccounts()};if(document.querySelector('#renewMfaRecovery'))document.querySelector('#renewMfaRecovery').onclick=async()=>{const mfaCode=await mfaCodeFor('Enter your authenticator code or an unused recovery code to replace all recovery codes.');if(mfaCode===null)return;try{const result=await api('/api/mfa/recovery-codes','POST',{mfaCode});await tcInfo('Save new recovery codes','These replace every unused earlier code. Store them offline.\n\n'+result.recoveryCodes.join('\n'))}catch(error){notice(error.message)}};if(document.querySelector('#promoteSupervisor'))document.querySelector('#promoteSupervisor').onsubmit=async e=>{e.preventDefault();try{const id=new FormData(e.target).get('staff'),mfaCode=await mfaCodeFor('Enter your authenticator code or an unused recovery code to grant Supervisor Level access.');if(mfaCode===null)return;await api('/api/supervisor/accounts/'+id+'/promote','POST',{mfaCode});notice('Supervisor access granted.');supervisorAccounts()}catch(x){notice(x.message)}};document.querySelectorAll('[data-demote-supervisor]').forEach(b=>b.onclick=async()=>{if(!await tcConfirm('This person will return to a staff account and lose supervisor controls.',{title:'Remove supervisor access',confirmLabel:'Remove access',danger:true}))return;try{await api('/api/supervisor/accounts/'+b.dataset.demoteSupervisor+'/demote','POST',{});notice('Supervisor access removed.');supervisorAccounts()}catch(x){notice(x.message)}});if(document.querySelector('#createCoOwner'))document.querySelector('#createCoOwner').onsubmit=async e=>{e.preventDefault();try{const d=await api('/api/supervisor/ownership/code','POST',{supervisorId:Number(new FormData(e.target).get('supervisor'))});await tcInfo('Share this 5-digit code',d.code+'\n\nGive it directly to the selected supervisor. It expires in 10 minutes.');supervisorAccounts()}catch(x){notice(x.message)}};if(document.querySelector('#recoveryCodes'))document.querySelector('#recoveryCodes').onclick=async()=>{if(!await tcConfirm('Any unused previous recovery codes will stop working. Store the new codes somewhere safe before closing them.',{title:'Generate recovery codes',confirmLabel:'Generate new codes',danger:true}))return;try{const d=await api('/api/supervisor/ownership/recovery-codes','POST',{});await tcInfo('Emergency recovery codes','Store these somewhere safe. They are shown only once.\n\n'+d.codes.join('\n'))}catch(x){notice(x.message)}};if(document.querySelector('#grantFinanceAccess'))document.querySelector('#grantFinanceAccess').onsubmit=async e=>{e.preventDefault();const button=e.currentTarget.querySelector('button');button.disabled=true;try{const id=Number(new FormData(e.currentTarget).get('supervisor'));await api('/api/supervisor/finance-document-access/'+id,'POST',{});notice('Finance-document access granted.');supervisorAccounts()}catch(error){notice(error.message);button.disabled=false}};document.querySelectorAll('[data-remove-finance]').forEach(button=>button.onclick=async()=>{if(!await tcConfirm('This removes access to bank confirmations but does not change their Supervisor Level permissions.',{title:'Remove finance-document access',confirmLabel:'Remove access',danger:true}))return;try{await api('/api/supervisor/finance-document-access/'+button.dataset.removeFinance,'DELETE');notice('Finance-document access removed.');supervisorAccounts()}catch(error){notice(error.message)}});if(document.querySelector('#claimCoOwner'))document.querySelector('#claimCoOwner').onsubmit=async e=>{e.preventDefault();try{await api('/api/supervisor/ownership/claim','POST',{code:new FormData(e.target).get('code')});notice('Co-owner access granted.');supervisorAccounts()}catch(x){notice(x.message)}};if(document.querySelector('#recoverCoOwner'))document.querySelector('#recoverCoOwner').onsubmit=async e=>{e.preventDefault();try{await api('/api/supervisor/ownership/recover','POST',{code:new FormData(e.target).get('code')});notice('Emergency Co-owner access granted.');supervisorAccounts()}catch(x){notice(x.message)}}}catch(x){notice(x.message)}}
-(async()=>{try{const resetToken=new URLSearchParams(location.search).get('reset');if(resetToken){auth();passwordResetConfirm(resetToken);return}const cache=readOfflineShifts();if(!navigator.onLine&&cache?.user){state.user=cache.user;offlineShiftView(cache);return}let d=await api('/api/me');state.user=d.user;await openDashboard()}catch{const cache=readOfflineShifts();if(!navigator.onLine&&cache?.user)offlineShiftView(cache);else auth()}finally{resetScroll();requestAnimationFrame(resetScroll);setTimeout(resetScroll,180);finishBoot()}})();
+async function restoreSession(){
+  try{
+    const {user}=await api('/api/me');
+    if(!user?.id)throw new Error('Missing session details.');
+    state.user=user;
+  }catch(error){
+    if(error.status===401){
+      clearOfflineShifts();
+      auth();
+      return;
+    }
+    const cache=readOfflineShifts();
+    if(!navigator.onLine&&cache?.user){
+      state.user=cache.user;
+      offlineShiftView(cache);
+      return;
+    }
+    root.innerHTML='<section class="form-page"><div class="form-head"><div class="logo"><i>✦</i>TroopCloud</div>'+
+      '<h1>Could not check your sign-in</h1><p>Check your connection or try again in a moment.</p>'+
+      '<div class="form-actions"><button type="button" class="action" id="retrySessionCheck">Try again</button></div></div></section>';
+    root.querySelector('#retrySessionCheck').onclick=event=>{
+      event.currentTarget.disabled=true;
+      event.currentTarget.textContent='Checking…';
+      return restoreSession();
+    };
+    return;
+  }
+  await openDashboard();
+}
+
+(async()=>{
+  try{
+    const resetToken=new URLSearchParams(location.search).get('reset');
+    if(resetToken){
+      auth();
+      passwordResetConfirm(resetToken);
+      return;
+    }
+    await restoreSession();
+  }finally{
+    resetScroll();
+    requestAnimationFrame(resetScroll);
+    setTimeout(resetScroll,180);
+    finishBoot();
+  }
+})();

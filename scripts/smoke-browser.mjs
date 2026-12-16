@@ -428,6 +428,7 @@ try{
   assert.deepEqual(standbyColours,['rgb(255, 244, 220)','rgb(105, 66, 0)']);
   await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},lastTheme);
   const activeShift=page.locator('.tc-shift-group-active .tc-shift-card').filter({hasText:shifts[0].title});
+  const completedShift=page.locator('.tc-shift-group-completed .tc-shift-card').filter({hasText:shifts[1].title});
   const image=await activeShift.locator('img.event-art').elementHandle();
   const shiftTools=await page.locator('#tcShiftTools').elementHandle();
   const startsAt=new Date(Date.now()+7*86400000).toISOString();
@@ -462,6 +463,19 @@ try{
     assert.equal(layout.align,'left');
     assert.ok(Math.abs(layout.badge-layout.image)<1 && Math.abs(layout.cancel-layout.image)<1,
       'the picture, status and action should share the left edge at '+width+'px');
+    for(const theme of ['dark','light']){
+      await page.evaluate(mode=>{document.documentElement.dataset.theme=mode},theme);
+      const completedLayout=await completedShift.evaluate(card=>({
+        image:card.querySelector('.event-art').getBoundingClientRect().left,
+        badge:card.querySelector('.tc-shift-status').getBoundingClientRect().left,
+        rate:card.querySelector('[data-rate]').getBoundingClientRect().left,
+        align:getComputedStyle(card.querySelector('.event-card-title')).textAlign
+      }));
+      assert.equal(completedLayout.align,'left');
+      assert.ok(Math.abs(completedLayout.badge-completedLayout.image)<1 && Math.abs(completedLayout.rate-completedLayout.image)<1,
+        'the completed shift picture, status and rating action should share the left edge at '+width+'px in '+theme+' mode');
+    }
+    await page.evaluate(mode=>{document.documentElement.dataset.theme=mode},lastTheme);
   }
   await page.setViewportSize({width:1280,height:900});
   assert.ok(await image.evaluate(node=>node.isConnected),'background updates keep the existing image');

@@ -12,6 +12,7 @@ const encoder = new TextEncoder();
 const requestContext = new AsyncLocalStorage();
 const DUMMY_SALT = 'AAAAAAAAAAAAAAAAAAAAAA==';
 const MAX_STAFF_TIER = 4;
+const SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
 const incidentServices = { respond, tooMany, defer, email, emailNow, emailReady, pushMany };
 
 function parseStaffTier(value){
@@ -873,9 +874,12 @@ async function login(request, env) {
       if(oldToken)await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await tokenHash(oldToken)).run();
     }
   }catch(error){console.error('Previous session cleanup failed',String(error));}
-  const token=crypto.randomUUID()+crypto.randomUUID(),expires=new Date(Date.now()+1209600000).toISOString();
-  await env.DB.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)').bind(await tokenHash(token),user.id,expires).run();
-  return respond({user:clean(user)},200,{'Set-Cookie':'tc_session='+token+'; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=1209600'});
+  const token=crypto.randomUUID()+crypto.randomUUID(),expires=new Date(Date.now()+SESSION_MAX_AGE_SECONDS*1000);
+  await env.DB.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)').bind(await tokenHash(token),user.id,expires.toISOString()).run();
+  return respond({user:clean(user)},200,{'Set-Cookie':sessionCookieHeader(token,SESSION_MAX_AGE_SECONDS,expires)});
+}
+function sessionCookieHeader(token,maxAge,expires) {
+  return 'tc_session='+token+'; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age='+maxAge+'; Expires='+expires.toUTCString();
 }
 async function logout(request,env) {
   const user=await me(request,env),token=cookie(request,'tc_session'),body=await request.json().catch(()=>({}));
@@ -887,7 +891,7 @@ async function logout(request,env) {
     else if(!Object.hasOwn(body,'pushEndpoint'))await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(user.id).run();
   }
   if(token) await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await tokenHash(token)).run();
-  return respond({ok:true},200,{ 'Set-Cookie':'tc_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0' });
+  return respond({ok:true},200,{'Set-Cookie':sessionCookieHeader('',0,new Date(0))});
 }
 async function me(request,env) { const token=cookie(request,'tc_session'); if(!token)return null; const user=await env.DB.prepare("SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND datetime(s.expires_at) > datetime('now') AND u.status='active'").bind(await tokenHash(token)).first(); return user?clean(user):null; }
 

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { pbkdf2Sync } from 'node:crypto';
 import worker from '../worker.js';
 import { createServer } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -302,7 +303,7 @@ await new Promise((resolveStart,rejectStart)=>{server.once('error',rejectStart);
 const address=server.address();
 if(!address||typeof address==='string')throw new Error('Smoke server did not expose a TCP port');
 const origin='http://127.0.0.1:'+address.port;
-let browser;
+let browser, signInContext, signInProfile;
 async function assertEventCard(page,selector,eventId,title,minSize){
   const card=page.locator(selector).filter({hasText:title});
   const thumbnail=card.locator('img.event-art[src="/api/events/'+eventId+'/image"]');
@@ -555,8 +556,16 @@ try{
   await notificationList.locator('[data-notification-id="54"]').click();
   await page.getByRole('heading',{name:events[0].title+' roster',exact:true}).waitFor();
 
-  const signIn=await browser.newPage({extraHTTPHeaders:{'x-test-session':'1'}});
-  signIn.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
+  signInProfile=await mkdtemp(join(tmpdir(),'troopcloud-sign-in-'));
+  const openSignInProfile=()=>chromium.launchPersistentContext(signInProfile,{
+    headless:true,extraHTTPHeaders:{'x-test-session':'1'}
+  });
+  const trackSignInResponses=page=>page.on('response',response=>{
+    if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url());
+  });
+  signInContext=await openSignInProfile();
+  let signIn=await signInContext.newPage();
+  trackSignInResponses(signIn);
   await signIn.addInitScript(()=>{
     let sequence=0,updateToken;
     window.turnstile={
@@ -592,11 +601,14 @@ try{
   await signIn.locator('#notice').filter({hasText:'Incorrect email or password.'}).waitFor();
 
   await password.fill(testPassword);
+  const successfulLogin=signIn.waitForResponse(response=>response.url()===origin+'/api/login'&&response.status()===200);
   await submit.click();
   await signIn.locator('.event-list').waitFor();
   assert.deepEqual(tokenAttempts,['challenge-1','challenge-2','challenge-3']);
   assert.equal(sessionsCreated,1);
   assert.equal(rateLimitsCleared,true);
+  const cookieHeader=await (await successfulLogin).headerValue('set-cookie');
+  assert.ok(cookieHeader.includes('; Max-Age=1209600; Expires='+new Date(loginSession.expires).toUTCString()));
   // Playwright's URL filter excludes secure cookies for the HTTP loopback URL.
   const sessionCookie=(await signIn.context().cookies()).find(cookie=>cookie.name==='tc_session');
   assert.ok(sessionCookie?.httpOnly&&sessionCookie.secure&&sessionCookie.expires>Date.now()/1000);
@@ -613,10 +625,31 @@ try{
   await signIn.locator('.event-list').waitFor();
   assert.equal(sessionsCreated,1);
 
+  await signInContext.close();
+  signInContext=await openSignInProfile();
+  signIn=await signInContext.newPage();
+  trackSignInResponses(signIn);
+  await signIn.goto(origin+'/index.html');
+  await signIn.locator('.event-list').waitFor();
+  assert.equal(sessionsCreated,1);
+
   await signIn.context().clearCookies({name:'tc_session'});
   await signIn.reload();
   await signIn.locator('#loginForm').waitFor();
   assert.equal(await signIn.evaluate(()=>localStorage.getItem('troopcloud_offline_shift_brief')),null);
+  await signIn.getByRole('button',{name:'Join TroopCloud',exact:true}).click();
+  const registration=signIn.locator('#registerForm');
+  const registerPassword=registration.locator('input[name="password"]');
+  const showPassword=registration.getByRole('button',{name:'Show password',exact:true});
+  await showPassword.first().waitFor();
+  assert.equal(await showPassword.count(),1);
+  assert.equal(await registerPassword.getAttribute('autocomplete'),'new-password');
+  await showPassword.click();
+  assert.equal(await registerPassword.getAttribute('type'),'text');
+  await registration.getByRole('button',{name:'Hide password',exact:true}).click();
+  assert.equal(await registerPassword.getAttribute('type'),'password');
+  await signInContext.close();
+  signInContext=null;
 
   const staffPage=await browser.newPage({viewport:{width:430,height:932},isMobile:true,hasTouch:true});
   staffPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
@@ -628,6 +661,10 @@ try{
   await tierTwoButton.waitFor();
   for(const width of [430,320]){
     await staffPage.setViewportSize({width,height:932});
+    const refreshButton=await staffPage.locator('#refreshLive').evaluate(button=>({
+      width:button.offsetWidth,height:button.offsetHeight,corner:getComputedStyle(button).borderTopLeftRadius
+    }));
+    assert.deepEqual(refreshButton,{width:42,height:42,corner:'50%'});
     const layout=await tierTwoButton.evaluate(button=>{
       const role=button.closest('.role');
       const title=role.querySelector('strong').getBoundingClientRect();
@@ -935,6 +972,8 @@ try{
   console.log('Browser smoke test passed with zero same-origin 404 responses.');
 }finally{
   globalThis.fetch=originalFetch;
+  await signInContext?.close();
+  if(signInProfile)await rm(signInProfile,{recursive:true,force:true});
   await browser?.close();
   await new Promise(resolveClose=>server.close(resolveClose));
 }

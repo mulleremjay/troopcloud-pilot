@@ -53,7 +53,7 @@ export default [
     rules
   },
   {
-    files: ['worker.js'],
+    files: ['worker.js', 'incidents.js'],
     languageOptions: {
       globals: { ...globals.serviceworker, ...globals.nodeBuiltin, WebSocketPair: 'readonly' }
     },

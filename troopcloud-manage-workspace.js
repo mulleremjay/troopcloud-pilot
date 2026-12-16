@@ -32,7 +32,19 @@ async function openManagedStaffProfile(member){
     document.querySelector('#manageStaffTierForm select[name="tier"]').onchange=event=>{
       document.querySelector('#manageStaffTierSummary').textContent=TIER_INFO[Number(event.target.value)]?.summary||'';
     };
-    document.querySelector('#manageStaffTierForm').onsubmit=async event=>{event.preventDefault();const button=event.currentTarget.querySelector('button');button.disabled=true;try{await api('/api/supervisor/users/'+staff.id+'/tier','POST',{tier:Number(new FormData(event.currentTarget).get('tier'))});notice('Staff tier updated.');await openManagedStaffProfile({...staff,tier:Number(new FormData(event.currentTarget).get('tier'))})}catch(error){notice(error.message);button.disabled=false}};
+    document.querySelector('#manageStaffTierForm').onsubmit=async event=>{
+      event.preventDefault();
+      const form=event.currentTarget,tier=Number(new FormData(form).get('tier')),button=form.querySelector('button');
+      button.disabled=true;
+      try{
+        await api('/api/supervisor/users/'+staff.id+'/tier','POST',{tier});
+        notice('Tier Changed');
+        await openManagedStaffProfile({...staff,tier});
+      }catch(error){
+        notice(error.message);
+        button.disabled=false;
+      }
+    };
     document.querySelector('#manageStaffStatusAction').onclick=async()=>{const button=document.querySelector('#manageStaffStatusAction'),next=status==='disabled'?'active':'disabled';button.disabled=true;try{await api('/api/supervisor/users/'+staff.id+'/status','POST',{status:next});notice(next==='active'?'Staff account reactivated.':'Staff account deactivated.');await openManagedStaffProfile({...staff,status:next})}catch(error){notice(error.message);button.disabled=false}};
     document.querySelectorAll('[data-manage-rate-event]').forEach(button=>button.onclick=()=>saveRating(button.dataset.manageRateEvent,staff.id));
     document.querySelector('#showDeleteStaff').onclick=()=>{document.querySelector('#manageDeleteAccount').innerHTML='<div class="manage-delete-confirm"><label>Type <b>REMOVE</b> to permanently delete '+name+'<input id="manageDeleteConfirm" autocomplete="off" aria-label="Type REMOVE to confirm account deletion"></label><button class="action manage-danger-confirm" id="confirmDeleteStaff" disabled>Remove account permanently</button><button class="action outline" id="cancelDeleteStaff">Cancel</button></div>';const input=document.querySelector('#manageDeleteConfirm'),confirm=document.querySelector('#confirmDeleteStaff');input.focus();input.oninput=()=>{confirm.disabled=input.value.trim()!=='REMOVE'};document.querySelector('#cancelDeleteStaff').onclick=()=>openManagedStaffProfile(staff);confirm.onclick=async()=>{confirm.disabled=true;try{await api('/api/supervisor/users/'+staff.id,'DELETE');notice('Staff account permanently removed.');supervisor()}catch(error){notice(error.message);confirm.disabled=false}}};

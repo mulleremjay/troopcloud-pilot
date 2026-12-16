@@ -304,6 +304,105 @@ test('incident notifications use the correct audiences and incident targets',asy
   assert.ok(notifications.every(row=>row.target.view==='incident'&&row.target.incidentId===high));
 });
 
+test('lower-priority incidents without an event email only the Owner',async t=>{
+  const {db,create,delivered} = fixture(t,{push:true});
+  const labels = {not_affecting:'Not affecting work',can_wait:'Can wait'};
+  for (const [priority,label] of Object.entries(labels)) {
+    const id = await create({priority});
+    const rows = db.prepare("SELECT user_id,channel,subject,body FROM notification_log WHERE json_extract(body,'$.incidentId')=?").all(id);
+    assert.deepEqual(rows.map(row=>[row.user_id,row.channel,row.subject,JSON.parse(row.body).text]),[
+      [ids.owner,'email',label+' incident #'+id,'An incident needs your attention. Sign in to see the report.']
+    ]);
+  }
+  assert.deepEqual(delivered,[]);
+});
+
+test('an assignment notifies only the new supervisor when someone else makes the change',async t=>{
+  const {env,create,request,delivered} = fixture(t,{push:true});
+  const id = await create({eventId:10,priority:'can_wait'});
+  env.BREVO_API_KEY = 'test';
+  env.BREVO_FROM_EMAIL = 'alerts@example.invalid';
+  const emails = [];
+  t.mock.method(globalThis,'fetch',async (_url,options)=>{
+    emails.push(JSON.parse(options.body));
+    return new Response(null,{status:202});
+  });
+  const assign = assignedTo => request(dashboard+'/'+id+'/assign',{user:'supervisor',body:{assignedTo}});
+  assert.equal((await assign('me')).status,200);
+  assert.equal((await assign(ids.disabled)).status,400);
+  assert.equal((await assign(ids.standbySupervisor)).status,200);
+  assert.equal((await assign(ids.standbySupervisor)).status,409);
+  assert.equal((await assign(ids.supervisor)).status,200);
+
+  const subject = 'Incident #'+id+' assigned to you';
+  const body = 'An incident has been assigned to you. Sign in to review it.';
+  const path = '/?view=incident&incidentId='+id;
+  assert.deepEqual(delivered.map(({to,title,body,url})=>[to,title,body,url]),[[ids.standbySupervisor,subject,body,path]]);
+  assert.deepEqual(emails.map(({to,subject,textContent})=>[to,subject,textContent]),[
+    [[{email:'standbySupervisor@example.invalid'}],subject,
+      'Hello, standbySupervisor,\n\n'+body+'\n\nView incident: https://troopcloud.test'+path+'\n\nKind regards,\nThe TroopCloud team']
+  ]);
+});
+
+test('reporter notes alert the assignee or the incident leadership with generic wording',async t=>{
+  const {db,create,request,delivered} = fixture(t,{push:true});
+  const assigned = await create({eventId:10,priority:'can_wait'});
+  const unassigned = await create({eventId:10,priority:'can_wait'});
+  const noEvent = await create({priority:'can_wait'});
+  const ownerLeadsEvent = await create({eventId:10,priority:'can_wait'});
+  assert.equal((await request(dashboard+'/'+assigned+'/assign',{user:'standbySupervisor',body:{assignedTo:'me'}})).status,200);
+  const cases = [
+    [assigned,[ids.standbySupervisor]],
+    [unassigned,[ids.owner,ids.supervisor]],
+    [noEvent,[ids.owner]],
+    [ownerLeadsEvent,[ids.owner]]
+  ];
+  for (const [id,recipients] of cases) {
+    if (id === ownerLeadsEvent) db.prepare('UPDATE events SET supervisor_id=? WHERE id=10').run(ids.owner);
+    const response = await request(api+'/'+id+'/notes',{body:{body:'Private note about the clamp behind Gate 7.'}});
+    assert.equal(response.status,201);
+    const subject = 'New update on incident #'+id;
+    const body = 'A new update is available. Sign in to review it.';
+    const path = '/?view=incident&incidentId='+id;
+    const emails = db.prepare("SELECT user_id,body FROM notification_log WHERE channel='email' AND subject=? ORDER BY user_id").all(subject);
+    assert.deepEqual(emails.map(row=>[row.user_id,JSON.parse(row.body)]),recipients.map(userId=>[userId,{incidentId:id,text:body}]));
+    const pushes = delivered.filter(message=>message.title===subject).sort((a,b)=>a.to-b.to);
+    assert.deepEqual(pushes.map(message=>[message.to,message.body,message.url]),recipients.map(userId=>[userId,body,path]));
+  }
+});
+
+test('reporter note alerts use a rolling ten-minute cooldown per incident and recipient',async t=>{
+  const {db,create,request} = fixture(t,{push:true});
+  const incident = await create({eventId:10,priority:'can_wait'});
+  const otherIncident = await create({eventId:10,priority:'can_wait'});
+  const note = id => request(api+'/'+id+'/notes',{body:{body:'Another note.'}});
+  const recipientsFor = (id,channel) => db.prepare('SELECT user_id FROM notification_log WHERE channel=? AND subject=? ORDER BY user_id')
+    .all(channel,'New update on incident #'+id).map(row=>row.user_id);
+
+  const responses = await Promise.all(Array.from({length:6},()=>note(incident)));
+  assert.ok(responses.every(response=>response.status===201));
+  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM incident_updates WHERE incident_id=? AND kind='note'").get(incident).total,6);
+  for (const channel of ['email','push']) assert.deepEqual(recipientsFor(incident,channel),[ids.owner,ids.supervisor]);
+
+  db.prepare('UPDATE events SET supervisor_id=? WHERE id=10').run(ids.standbySupervisor);
+  assert.equal((await note(incident)).status,201);
+  assert.equal((await note(otherIncident)).status,201);
+  const ownerKey = 'incident-note-notify:'+incident+':'+ids.owner;
+  assert.equal(db.prepare('SELECT expires-window AS seconds FROM rate_limits WHERE key=?').get(ownerKey).seconds,600);
+  db.prepare('UPDATE rate_limits SET expires=unixepoch()+60 WHERE key=?').run(ownerKey);
+  assert.equal((await note(incident)).status,201);
+  for (const channel of ['email','push']) {
+    assert.deepEqual(recipientsFor(incident,channel),[ids.owner,ids.supervisor,ids.standbySupervisor]);
+    assert.deepEqual(recipientsFor(otherIncident,channel),[ids.owner,ids.standbySupervisor]);
+  }
+
+  db.prepare('UPDATE rate_limits SET expires=unixepoch()-1 WHERE key=?').run(ownerKey);
+  assert.equal((await note(incident)).status,201);
+  for (const channel of ['email','push']) {
+    assert.deepEqual(recipientsFor(incident,channel),[ids.owner,ids.owner,ids.supervisor,ids.standbySupervisor]);
+  }
+});
+
 test('cron escalates a critical unacknowledged incident only once',async t=>{
   const {db,create,request,cron,delivered} = fixture(t,{push:true});
   const old = await create({eventId:10,priority:'critical'});

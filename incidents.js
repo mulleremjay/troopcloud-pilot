@@ -8,6 +8,7 @@ const STATUSES = [...OPEN_STATUSES, 'resolved', 'cancelled'];
 const OPEN_SQL = "('open','acknowledged','in_progress')";
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const NOTE_NOTIFICATION_COOLDOWN_SECONDS = 10 * 60;
 const SELECT_INCIDENT = 'SELECT i.*, e.title AS event_title FROM incidents i LEFT JOIN events e ON e.id=i.event_id';
 const LATEST = ' LEFT JOIN incident_updates latest ON latest.id=(SELECT MAX(id) FROM incident_updates WHERE incident_id=i.id)';
 const SELECT_SUMMARY = 'SELECT i.*, e.title AS event_title, latest.id AS latest_id, latest.kind AS latest_kind,' +
@@ -144,15 +145,19 @@ function notify(env, services, incidentId, recipients, subject, text, sendPush, 
   return Promise.all([...emailJobs,pushJob]);
 }
 
+function incidentLeadership(env, eventId) {
+  return env.DB.prepare(ACTIVE_SUPERVISORS+
+    " AND id IN ((SELECT supervisor_id FROM events WHERE id=?), (SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1))")
+    .bind(eventId).all();
+}
+
 async function notifyLeadership(env, services, incidentId, eventId, priority, origin) {
   const sendPush = urgent(priority);
-  const matches = eventId == null
-    ? (sendPush ? await env.DB.prepare(ACTIVE_SUPERVISORS).all() : {results:[]})
-    : await env.DB.prepare(ACTIVE_SUPERVISORS+
-      " AND id IN ((SELECT supervisor_id FROM events WHERE id=?), (SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1))")
-      .bind(eventId).all();
+  const {results} = eventId == null && sendPush
+    ? await env.DB.prepare(ACTIVE_SUPERVISORS).all()
+    : await incidentLeadership(env,eventId);
   const label = {critical:'Critical',high:'High',not_affecting:'Not affecting work',can_wait:'Can wait'}[priority];
-  await notify(env,services,incidentId,matches.results,label+' incident #'+incidentId,
+  await notify(env,services,incidentId,results,label+' incident #'+incidentId,
     'An incident needs your attention. Sign in to see the report.',sendPush,origin);
 }
 
@@ -161,6 +166,25 @@ async function notifyReporter(env, services, incident, activity, origin) {
     .bind(incident.reported_by).first();
   if (reporter) await notify(env,services,incident.id,[reporter],'Incident '+activity+' #'+incident.id,
     'There is an update on your incident. Sign in to see the details.',true,origin);
+}
+
+async function notifyLeadershipOfNote(env, services, incidentId, origin) {
+  const incident = await env.DB.prepare('SELECT assigned_to,event_id FROM incidents WHERE id=?').bind(incidentId).first();
+  if (!incident) return;
+  const assignee = incident.assigned_to == null ? null :
+    await env.DB.prepare(ACTIVE_SUPERVISORS+' AND id=?').bind(incident.assigned_to).first();
+  const recipients = assignee ? [assignee] : (await incidentLeadership(env,incident.event_id)).results;
+  if (!recipients.length) return;
+
+  // Reserve the rolling cooldown in the database before sending either channel.
+  const claim = env.DB.prepare('INSERT INTO rate_limits (key,window,hits,expires) VALUES (?,unixepoch(),1,unixepoch()+?)'+
+    ' ON CONFLICT(key) DO UPDATE SET window=excluded.window,hits=excluded.hits,expires=excluded.expires'+
+    ' WHERE rate_limits.expires<=excluded.window');
+  const claims = await env.DB.batch(recipients.map(user=>
+    claim.bind('incident-note-notify:'+incidentId+':'+user.id,NOTE_NOTIFICATION_COOLDOWN_SECONDS)));
+  const due = recipients.filter((_,index)=>claims[index].meta.changes === 1);
+  if (due.length) await notify(env,services,incidentId,due,'New update on incident #'+incidentId,
+    'A new update is available. Sign in to review it.',true,origin);
 }
 
 async function create(request, env, user, origin, services) {
@@ -303,7 +327,7 @@ async function incidentOptions(env, incident, services) {
 
 async function supervisorAction(env, user, incident, action, data, origin, services) {
   const {id} = incident, {respond} = services;
-  let statement, kind, body, reporterActivity, auditAction = action;
+  let statement, kind, body, reporterActivity, assigneeToNotify, auditAction = action;
   switch (action) {
     case 'acknowledge':
       statement = update(env,id,"status='acknowledged', acknowledged_at=CURRENT_TIMESTAMP, acknowledged_by=?",
@@ -342,14 +366,16 @@ async function supervisorAction(env, user, incident, action, data, origin, servi
       break;
     }
     case 'assign': {
-      const assignee = data.assignedTo === 'me' ? user.id : positiveId(data.assignedTo);
-      if (!assignee || !await env.DB.prepare(ACTIVE_SUPERVISORS+' AND id=?').bind(assignee).first()) {
+      const assigneeId = data.assignedTo === 'me' ? user.id : positiveId(data.assignedTo);
+      const assignee = assigneeId && await env.DB.prepare(ACTIVE_SUPERVISORS+' AND id=?').bind(assigneeId).first();
+      if (!assignee) {
         return respond({error:'Choose an active supervisor or assign the incident to yourself.'},400);
       }
-      statement = update(env,id,'assigned_to=?',[assignee],
-        "assigned_to IS NOT ? AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='supervisor' AND status='active')",[assignee,assignee]);
+      statement = update(env,id,'assigned_to=?',[assigneeId],
+        "assigned_to IS NOT ? AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='supervisor' AND status='active')",[assigneeId,assigneeId]);
       kind = 'assignment';
-      body = 'Assigned to supervisor #'+assignee+'.';
+      body = 'Assigned to supervisor #'+assigneeId+'.';
+      if (assigneeId !== user.id) assigneeToNotify = assignee;
       break;
     }
     case 'resolve': {
@@ -375,6 +401,10 @@ async function supervisorAction(env, user, incident, action, data, origin, servi
   if (!await change(env,id,user.id,statement,kind,body,auditAction)) {
     return respond({error:'The incident has changed or the action does not apply to its current state.'},409);
   }
+  if (assigneeToNotify) {
+    await services.defer(notify(env,services,id,[assigneeToNotify],'Incident #'+id+' assigned to you',
+      'An incident has been assigned to you. Sign in to review it.',true,origin));
+  }
   if (reporterActivity) await services.defer(notifyReporter(env,services,incident,reporterActivity,origin));
   if (action === 'priority' && urgent(data.priority) && OPEN_STATUSES.includes(incident.status)) {
     await services.defer(notifyLeadership(env,services,id,incident.event_id,data.priority,origin));
@@ -390,6 +420,7 @@ async function addNote(env, user, incident, data, origin, services) {
     return services.respond({error:'Incident not found.'},404);
   }
   if (user.role === 'supervisor') await services.defer(notifyReporter(env,services,incident,'note added',origin));
+  else await services.defer(notifyLeadershipOfNote(env,services,incident.id,origin));
   return services.respond({ok:true},201);
 }
 

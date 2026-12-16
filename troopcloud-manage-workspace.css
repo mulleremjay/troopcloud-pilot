@@ -154,6 +154,7 @@
 .manage-profile-head h2{margin:4px 0 5px;font-size:clamp(27px,3vw,38px);letter-spacing:-1.4px}
 .manage-profile-head p{margin:0;overflow:hidden;color:#a8c4df;text-overflow:ellipsis;white-space:nowrap}
 .manage-profile-head .manage-staff-status{margin-left:auto}
+.manage-profile-contact{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .manage-profile-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 20px}
 .manage-profile-metrics>div{display:grid;gap:4px;padding:15px;border:1px solid rgba(105,177,223,.25);border-radius:15px;background:rgba(5,21,43,.34)}
 .manage-profile-metrics b{overflow:hidden;color:#eff8ff;font-size:18px;text-overflow:ellipsis;white-space:nowrap}

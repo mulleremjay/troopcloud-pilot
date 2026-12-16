@@ -22,13 +22,14 @@ const shifts=[
 ];
 const profile={id:91,name:'Sam',surname:'Supervisor',profile_completed:true,region:'Cape Town'};
 const staffUser={id:92,name:'Test',surname:'Crew',role:'staff',tier:1};
-const managedStaff={...staffUser,status:'active',email:'staff@example.invalid',region:'Cape Town'};
+const managedStaff={...staffUser,status:'active',email:'staff@example.invalid',mobile:'082 111-2233',region:'Cape Town'};
 const now=new Date().toISOString();
 const eventEnd=new Date(Date.parse(now)+5*3600000).toISOString();
 const supervisorTodayShift={id:1,hasImage:true,starts_at:now,ends_at:eventEnd,assignment_status:'confirmed',is_supervisor:1};
 const todayShift={id:4,hasImage:true,title:'Unfenced shift',venue:'Harbour Hall',starts_at:now,ends_at:eventEnd,assignment_status:'confirmed',is_supervisor:0,role_title:'Crew'};
-const unfencedEvent={id:4,hasImage:true,title:todayShift.title,venue:'Harbour Hall',call_time:now,ends_at:eventEnd,checkin_required:false};
-const replacement={id:92,user_id:92,role_id:11,name:'Jamie',surname:'Replacement',tier:1,role_title:'Guest services',available:1,region_match:1,overlap:0};
+const unfencedEvent={id:4,hasImage:true,title:todayShift.title,venue:'Harbour Hall',call_time:now,ends_at:eventEnd,checkin_required:false,
+  supervisor_name:user.name,supervisor_mobile:'082 123-4567'};
+const replacement={id:92,user_id:92,role_id:11,name:'Jamie',surname:'Replacement',mobile:'082 333-4455',tier:1,role_title:'Guest services',available:1,region_match:1,overlap:0};
 const notificationHistory=Array.from({length:55},(_,index)=>({
   id:55-index,subject:'Staffing update '+(55-index),body:'An update for the crew.',created_at:now,target:{view:'shifts'}
 }));
@@ -212,6 +213,11 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/supervisor/pending')return json(response,{users:[]});
     if(url.pathname==='/api/supervisor/staff')return json(response,{staff:[managedStaff]});
     if(url.pathname==='/api/supervisor/users/92/history')return json(response,{staff:managedStaff,shifts:[]});
+    if(url.pathname==='/api/supervisor/accounts')return json(response,{ownerId:user.id,isOwner:true,canManage:true,staff:[],supervisors:[
+      {...user,mobile:'082 123-4567'},{id:93,name:'Alex',surname:'Admin',role:'supervisor',status:'active',email:'alex@example.invalid',mobile:'+27 82 234-5678'}
+    ]});
+    if(url.pathname==='/api/supervisor/finance-document-access')return json(response,{canManage:false});
+    if(url.pathname==='/api/mfa/status')return json(response,{required:false,enabled:false,configured:false});
     if(url.pathname==='/api/supervisor/users/92/tier'&&request.method==='POST'){
       const chunks=[];
       for await(const chunk of request)chunks.push(chunk);
@@ -230,7 +236,8 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/push/status')return json(response,{configured:false,subscribed:false,preferenceEnabled:false});
     if(url.pathname==='/api/events/1')return json(response,{event:{
       id:1,hasImage:true,title:events[0].title,starts_at:events[0].startsAt,venue:events[0].venue,city:events[0].city,
-      roles:events[0].roles,map_location:'https://maps.app.goo.gl/TroopCloudVenue',ends_at:'2027-01-15T15:00:00.000Z',checkin_required:false
+      roles:events[0].roles,map_location:'https://maps.app.goo.gl/TroopCloudVenue',ends_at:'2027-01-15T15:00:00.000Z',checkin_required:false,
+      supervisor_name:user.name,supervisor_surname:user.surname,supervisor_mobile:'082 123-4567'
     }});
     if(url.pathname==='/api/supervisor/events/1/attendance.csv'){
       response.writeHead(200,{
@@ -241,8 +248,15 @@ const server=createServer(async(request,response)=>{
       return;
     }
     if(url.pathname==='/api/supervisor/events/1/roster')return json(response,{
-      event:{id:1,title:events[0].title,supervisor_id:user.id,supervisor_name:user.name,supervisor_surname:user.surname},
-      crew:[{id:17,user_id:92,name:'Test',surname:'Crew',role_title:'Crew',tier:1,status:'confirmed',attendance_status:'no_show',has_push:1}],supervisors:[user],suggestions:[replacement]
+      event:{id:1,title:events[0].title,starts_at:events[0].startsAt,supervisor_id:user.id,supervisor_name:user.name,supervisor_surname:user.surname},
+      crew:[
+        {id:17,user_id:92,name:'Test',surname:'Crew',mobile:managedStaff.mobile,role_title:'Crew',tier:1,status:'confirmed',attendance_status:'no_show',has_push:1},
+        {id:18,user_id:94,name:'Casey',surname:'Applicant',mobile:'+27 82 555-6677',role_title:'Crew',tier:1,status:'requested'}
+      ],supervisors:[user],suggestions:[replacement]
+    });
+    if(url.pathname==='/api/supervisor/events/1/crew-contacts')return json(response,{
+      event:{id:1,title:events[0].title,startsAt:events[0].startsAt},emergencyContactsAvailable:true,
+      crew:[{...managedStaff,role_title:'Crew',emergency_name:'Jamie Contact',emergency_phone:'082 777-8899'}]
     });
     if(url.pathname==='/api/calendar'){
       const shift=request.headers['x-smoke-viewer']==='supervisor'?supervisorTodayShift:todayShift;
@@ -298,6 +312,10 @@ try{
   await assertEventCard(page,'.manage-event-card',1,events[0].title,96);
   await page.locator('#manageStaffDirectory summary').click();
   await page.getByRole('button',{name:'Open Test Crew staff profile',exact:true}).click();
+  const staffContact=page.locator('.manage-profile-head');
+  assert.equal(await staffContact.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:+27821112233');
+  assert.equal(new URL(await staffContact.getByRole('link',{name:'WhatsApp',exact:true}).getAttribute('href')).searchParams.get('text'),
+    'Hi Test, I’m contacting you from TroopCloud: ');
   await page.locator('#manageStaffTierForm select[name="tier"]').selectOption('4');
   await page.getByRole('button',{name:'Save tier',exact:true}).click();
   await page.locator('.manage-profile-metrics').getByText('Tier 4',{exact:true}).waitFor();
@@ -326,6 +344,17 @@ try{
   assert.equal((await rosterResponse).status(),200);
   await page.getByRole('img',{name:'Push alerts enabled',exact:true}).waitFor();
   await page.getByText(/Crew · Tier 1 · No show/).waitFor();
+  const rosterContact=page.locator('.shift').filter({hasText:'Test Crew'});
+  const rosterMessage='Hi Test, about Open board event on 15 January 2027: ';
+  assert.equal(await rosterContact.getByRole('link',{name:'WhatsApp',exact:true}).getAttribute('href'),
+    'https://wa.me/27821112233?text='+encodeURIComponent(rosterMessage));
+  assert.equal(await rosterContact.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:+27821112233');
+  const requestedLink=page.locator('.shift').filter({hasText:'Casey Applicant'}).getByRole('link',{name:'WhatsApp',exact:true});
+  assert.equal(new URL(await requestedLink.getAttribute('href')).searchParams.get('text'),
+    'Hi Casey, about Open board event on 15 January 2027: ');
+  const replacementLink=page.locator('.audit-list li').filter({hasText:'Jamie Replacement'}).getByRole('link',{name:'WhatsApp',exact:true});
+  assert.equal(new URL(await replacementLink.getAttribute('href')).searchParams.get('text'),
+    'Hi Jamie, are you available for Guest services at Open board event on 15 January 2027?');
   const attendanceDownload=page.getByRole('button',{name:'Download attendance (CSV)',exact:true});
   const rosterHeading=page.getByRole('heading',{name:events[0].title+' roster',exact:true});
   const rosterUrl=page.url(),csvFilename='Open board event – 2027-01-15.csv';
@@ -602,6 +631,10 @@ try{
     .getByRole('button',{name:'Check in',exact:true});
   await checkIn.waitFor();
   assert.equal(await checkIn.getAttribute('data-tc-geofence'),'no');
+  const todayContact=staffPage.locator('.tc-today-card .tc-today-actions');
+  assert.equal(await todayContact.getByRole('link',{name:'Call supervisor',exact:true}).getAttribute('href'),'tel:+27821234567');
+  assert.match(new URL(await todayContact.getByRole('link',{name:'WhatsApp',exact:true}).getAttribute('href')).searchParams.get('text'),
+    /^Hi Sam, about Unfenced shift on .+: $/);
   await assertEventCard(staffPage,'.tc-today-card',4,todayShift.title,64);
   await staffPage.locator('#tcBack').click();
   await staffPage.getByRole('button',{name:'Calendar',exact:true}).click();
@@ -649,6 +682,10 @@ try{
     await route.fulfill({json:{event:{...event,assignment:{status:'confirmed'}}}});
   });
   await detailsButton.click();
+  const eventContact=staffPage.locator('.event-detail').getByRole('link',{name:'WhatsApp',exact:true});
+  assert.equal(new URL(await eventContact.getAttribute('href')).searchParams.get('text'),
+    'Hi Sam, about Open board event on 15 January 2027: ');
+  assert.equal(await eventContact.getAttribute('class'),null);
   await staffPage.locator('.event-detail').getByRole('button',{name:'Report an issue'}).click();
   assert.equal(await report.getByLabel('Event',{exact:true}).inputValue(),'1');
   await staffPage.getByRole('button',{name:/Back to event details/}).click();
@@ -685,7 +722,10 @@ try{
   assert.equal(await barrier.locator('.tc-status-chip.is-pending').textContent(),'Open');
   await barrier.click();
   await staffPage.getByRole('heading',{name:'Timeline'}).waitFor();
-  assert.equal(await staffPage.getByRole('link',{name:'WhatsApp'}).getAttribute('href'),'https://wa.me/27821234567');
+  const staffIncidentWhatsApp=new URL(await staffPage.getByRole('link',{name:'WhatsApp'}).getAttribute('href'));
+  assert.equal(staffIncidentWhatsApp.origin+staffIncidentWhatsApp.pathname,'https://wa.me/27821234567');
+  assert.equal(staffIncidentWhatsApp.searchParams.get('text'),
+    "Hi Sam, about the incident 'Queue barrier <loose>' (TroopCloud #1) at Unfenced shift: ");
   assert.equal(await staffPage.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:+27821234567');
   await staffPage.getByRole('textbox',{name:'Note',exact:true}).fill('Barrier moved & secured.');
   await staffPage.getByRole('button',{name:'Add a note',exact:true}).click();
@@ -778,6 +818,20 @@ try{
   await managedEvent.getByRole('button',{name:'Event details',exact:true}).click();
   await supervisorPage.getByRole('link',{name:'2 open incidents',exact:true}).click();
   assert.equal(await filters.getByLabel('Event',{exact:true}).inputValue(),'1');
+
+  await supervisorPage.getByRole('button',{name:/Back to event details/}).click();
+  await supervisorPage.getByRole('button',{name:'Crew contacts',exact:true}).click();
+  const contactCard=supervisorPage.locator('.panel').filter({hasText:'Test Crew'});
+  assert.equal(new URL(await contactCard.getByRole('link',{name:'WhatsApp',exact:true}).getAttribute('href')).searchParams.get('text'),
+    'Hi Test, about Open board event on 15 January 2027: ');
+  assert.equal(await contactCard.getByRole('link',{name:'WhatsApp',exact:true}).count(),1);
+  assert.equal(await contactCard.getByRole('link',{name:'082 777-8899',exact:true}).getAttribute('href'),'tel:+27827778899');
+  await supervisorPage.locator('[data-view="home"]').click();
+  await supervisorPage.getByRole('button',{name:'Supervisor accounts',exact:true}).click();
+  const accountRow=supervisorPage.locator('.supervisor-accounts-page .shift').filter({hasText:'Alex Admin'});
+  const accountWhatsApp=new URL(await accountRow.getByRole('link',{name:'WhatsApp',exact:true}).getAttribute('href'));
+  assert.equal(accountWhatsApp.pathname,'/27822345678');
+  assert.equal(accountWhatsApp.searchParams.get('text'),'Hi Alex, I’m contacting you from TroopCloud: ');
 
   await page.waitForTimeout(100);
   assert.deepEqual(unexpectedApi,[], 'unexpected API requests');

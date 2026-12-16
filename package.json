@@ -7,7 +7,7 @@
     "verify-build": "node scripts/verify-build.mjs",
     "postinstall": "node scripts/prepare-public.mjs && node scripts/verify-build.mjs",
     "test:smoke": "node scripts/smoke-browser.mjs",
-    "lint": "eslint app.js troopcloud-events.js troopcloud-event-day.js troopcloud-supervisor-polish.js troopcloud-recording-polish.js troopcloud-manage-workspace.js troopcloud-incidents.js troopcloud-supervisor-incidents.js worker.js incidents.js",
+    "lint": "eslint app.js troopcloud-events.js troopcloud-event-day.js troopcloud-supervisor-polish.js troopcloud-recording-polish.js troopcloud-manage-workspace.js troopcloud-incidents.js troopcloud-supervisor-incidents.js troopcloud-contacts.js worker.js incidents.js",
     "test:worker": "node --test scripts/*.test.mjs"
   },
   "dependencies": {

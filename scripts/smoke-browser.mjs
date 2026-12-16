@@ -216,6 +216,7 @@ try{
   await page.getByRole('button',{name:'Open roster',exact:true}).click();
   assert.equal((await rosterResponse).status(),200);
   await page.getByRole('img',{name:'Push alerts enabled',exact:true}).waitFor();
+  await page.getByText(/Crew · Tier 1 · No show/).waitFor();
   const attendanceDownload=page.getByRole('button',{name:'Download attendance (CSV)',exact:true});
   const rosterHeading=page.getByRole('heading',{name:events[0].title+' roster',exact:true});
   const rosterUrl=page.url(),csvFilename='Open board event – 2027-01-15.csv';

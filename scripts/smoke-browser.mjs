@@ -428,7 +428,14 @@ try{
   assert.deepEqual(standbyColours,['rgb(255, 244, 220)','rgb(105, 66, 0)']);
   await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},lastTheme);
   const activeShift=page.locator('.tc-shift-group-active .tc-shift-card').filter({hasText:shifts[0].title});
-  const completedShift=page.locator('.tc-shift-group-completed .tc-shift-card').filter({hasText:shifts[1].title});
+  const completedArchive=page.locator('details.tc-shift-group-completed');
+  const completedSummary=completedArchive.locator('summary');
+  const completedShift=completedArchive.locator('.tc-shift-card').filter({hasText:shifts[1].title});
+  await completedSummary.getByText('1 event',{exact:true}).waitFor();
+  assert.equal(await completedArchive.evaluate(archive=>archive.open),false);
+  assert.equal(await completedShift.isVisible(),false);
+  await completedSummary.press('Enter');
+  await completedShift.waitFor();
   const image=await activeShift.locator('img.event-art').elementHandle();
   const shiftTools=await page.locator('#tcShiftTools').elementHandle();
   const startsAt=new Date(Date.now()+7*86400000).toISOString();
@@ -446,11 +453,17 @@ try{
   await page.clock.fastForward(60000);
   await (await unchanged).finished();
 
-  nextShifts=[{...shifts[0],starts_at:startsAt,assignment_status:'requested'},shifts[1]];
+  nextShifts=[
+    {...shifts[0],starts_at:startsAt,assignment_status:'requested'},
+    shifts[1],
+    {...shifts[1],event_id:9,title:'Another completed shift',crew_peer_total:0}
+  ];
   const updated=shiftResponse();
   await page.clock.fastForward(60000);
   await updated;
   await activeShift.getByText('Awaiting approval',{exact:true}).waitFor();
+  await completedSummary.getByText('2 events',{exact:true}).waitFor();
+  await completedArchive.getByText('Another completed shift',{exact:true}).waitFor();
 
   for(const width of [1280,360]){
     await page.setViewportSize({width,height:900});
@@ -482,6 +495,9 @@ try{
   assert.ok(await shiftTools.evaluate(node=>node.isConnected),'background updates keep the My shifts toolbar');
   assert.equal(imageRequests,0,'unchanged photos are not fetched again');
   await page.unroute('**/api/my-shifts');
+  await completedSummary.click();
+  await completedShift.waitFor({state:'hidden'});
+  await completedSummary.click();
   await page.locator('[data-rate="2"]').click();
   await page.locator('#back').waitFor();
   await page.locator('#back').click();

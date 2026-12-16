@@ -121,7 +121,7 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/push/status')return json(response,{configured:false,subscribed:false,preferenceEnabled:false});
     if(url.pathname==='/api/events/1')return json(response,{event:{
       id:1,hasImage:true,title:events[0].title,starts_at:events[0].startsAt,venue:events[0].venue,city:events[0].city,
-      roles:events[0].roles,ends_at:'2027-01-15T15:00:00.000Z',checkin_required:false
+      roles:events[0].roles,map_location:'https://maps.app.goo.gl/TroopCloudVenue',ends_at:'2027-01-15T15:00:00.000Z',checkin_required:false
     }});
     if(url.pathname==='/api/supervisor/events/1/attendance.csv'){
       response.writeHead(200,{
@@ -363,6 +363,8 @@ try{
   assert.equal(await notificationCards.count(),20);
   await notificationList.locator('[data-notification-id="55"]').click();
   await page.locator('.event-detail-hero').getByText(events[0].title,{exact:true}).waitFor();
+  assert.equal(await page.getByRole('link',{name:'Open in Google Maps',exact:true}).getAttribute('href'),'https://maps.app.goo.gl/TroopCloudVenue');
+  assert.equal(await page.locator('iframe.event-map').count(),0);
   await updates.click();
   await notificationList.locator('[data-notification-id="54"]').click();
   await page.getByRole('heading',{name:events[0].title+' roster',exact:true}).waitFor();

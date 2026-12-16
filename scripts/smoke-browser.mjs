@@ -23,9 +23,10 @@ const profile={id:91,name:'Sam',surname:'Supervisor',profile_completed:true,regi
 const staffUser={id:92,name:'Test',surname:'Crew',role:'staff',tier:1};
 const managedStaff={...staffUser,status:'active',email:'staff@example.invalid',region:'Cape Town'};
 const now=new Date().toISOString();
-const supervisorTodayShift={id:1,hasImage:true,starts_at:now,assignment_status:'confirmed',is_supervisor:1};
-const todayShift={id:4,hasImage:true,title:'Unfenced shift',venue:'Harbour Hall',starts_at:now,assignment_status:'confirmed',is_supervisor:0,role_title:'Crew'};
-const unfencedEvent={id:4,hasImage:true,title:todayShift.title,venue:'Harbour Hall',call_time:now,checkin_required:false};
+const eventEnd=new Date(Date.parse(now)+5*3600000).toISOString();
+const supervisorTodayShift={id:1,hasImage:true,starts_at:now,ends_at:eventEnd,assignment_status:'confirmed',is_supervisor:1};
+const todayShift={id:4,hasImage:true,title:'Unfenced shift',venue:'Harbour Hall',starts_at:now,ends_at:eventEnd,assignment_status:'confirmed',is_supervisor:0,role_title:'Crew'};
+const unfencedEvent={id:4,hasImage:true,title:todayShift.title,venue:'Harbour Hall',call_time:now,ends_at:eventEnd,checkin_required:false};
 const replacement={id:92,user_id:92,role_id:11,name:'Jamie',surname:'Replacement',tier:1,role_title:'Guest services',available:1,region_match:1,overlap:0};
 const notificationHistory=Array.from({length:55},(_,index)=>({
   id:55-index,subject:'Staffing update '+(55-index),body:'An update for the crew.',created_at:now,target:{view:'shifts'}
@@ -119,7 +120,7 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/push/status')return json(response,{configured:false,subscribed:false,preferenceEnabled:false});
     if(url.pathname==='/api/events/1')return json(response,{event:{
       id:1,hasImage:true,title:events[0].title,starts_at:events[0].startsAt,venue:events[0].venue,city:events[0].city,
-      roles:events[0].roles,checkin_required:false
+      roles:events[0].roles,ends_at:'2027-01-15T15:00:00.000Z',checkin_required:false
     }});
     if(url.pathname==='/api/supervisor/events/1/roster')return json(response,{
       event:{id:1,title:events[0].title,supervisor_id:user.id,supervisor_name:user.name,supervisor_surname:user.surname},
@@ -188,6 +189,8 @@ try{
   await page.locator('#createEvent').click();
   const roleTier=page.locator('#eventForm select[name="roleTier"]');
   await roleTier.waitFor();
+  await page.locator('#eventForm [name="startsAt"]').fill('2027-01-15T18:00');
+  assert.equal(await page.locator('#eventForm [name="endsAt"]').inputValue(),'2027-01-15T22:00');
   assert.deepEqual(await roleTier.locator('option').allTextContents(),[
     'Tier 1 · Runner / Clearing Agent',
     'Tier 2 · Seasoned Runner / Clearing Agent',
@@ -426,6 +429,10 @@ try{
   await staffPage.locator('#tcBack').click();
   await staffPage.getByRole('button',{name:'Calendar',exact:true}).click();
   await assertEventCard(staffPage,'.event-schedule-card',4,todayShift.title,64);
+  const calendarDownload=staffPage.waitForEvent('download');
+  await staffPage.getByRole('button',{name:'Add to calendar',exact:true}).click();
+  const calendarContents=await readFile(await (await calendarDownload).path(),'utf8');
+  assert.ok(calendarContents.includes('DTEND:'+eventEnd.replace(/[-:]/g,'').replace(/\.\d{3}Z/,'Z')));
 
   await page.waitForTimeout(100);
   assert.deepEqual(unexpectedApi,[], 'unexpected API requests');

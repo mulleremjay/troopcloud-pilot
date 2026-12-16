@@ -24,6 +24,16 @@ function parseStaffTier(value){
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    const devSetupPage = url.pathname === '/dev/setup';
+    const devSetupApi = url.pathname === '/api/dev/setup';
+    if (url.pathname === '/api/setup' ||
+      ((devSetupPage || devSetupApi) && (env.DEV_SETUP_ORIGIN !== url.origin || !env.BOOTSTRAP_KEY))) {
+      return respond({error:'Not found.'},404);
+    }
+    if (devSetupPage) {
+      if (!env.ASSETS || !['GET','HEAD'].includes(request.method)) return respond({error:'Not found.'},404);
+      return serveAsset(new Request(new URL('/',url),request),env);
+    }
     if (!url.pathname.startsWith('/api/')) {
       if (url.pathname === '/schema.sql' || url.pathname === '/wrangler.jsonc' || url.pathname === '/worker.js' || url.pathname.startsWith('/src/') || url.pathname === '/.git' || url.pathname.startsWith('/.git/') || url.pathname === '/.wrangler' || url.pathname.startsWith('/.wrangler/') || url.pathname.endsWith('.zip')) return new Response('Not found', { status: 404 });
       return env.ASSETS ? serveAsset(request, env) : new Response('Not found', { status: 404 });
@@ -35,10 +45,6 @@ export default {
     try { return await requestContext.run(ctx, () => api(request, env, url, ctx)); }
     catch (error) {
       console.error({ path: url.pathname, error: String(error) });
-      if (url.pathname === '/api/setup') {
-        const detail = error instanceof Error ? error.message : String(error);
-        return respond({ error: 'Supervisor setup issue: ' + detail }, 500);
-      }
       return respond({ error: 'Something went wrong. Please try again.' }, 500);
     }
   },
@@ -74,7 +80,7 @@ async function api(request, env, url, ctx) {
   if (method === 'POST' && path === '/api/password-reset/request') return requestPasswordReset(request, env);
   if (method === 'POST' && path === '/api/password-reset/confirm') return confirmPasswordReset(request, env);
   if (method === 'POST' && path === '/api/logout') return logout(request, env);
-  if (method === 'POST' && path === '/api/setup') return setup(request, env);
+  if (method === 'POST' && path === '/api/dev/setup') return setup(request, env);
   if (method === 'GET' && path === '/api/privacy-contact') return privacyContact(env);
   const user = await me(request, env);
   if (!user) return respond({ error: 'Please sign in.' }, 401);
@@ -826,17 +832,22 @@ async function register(request, env) {
 }
 
 async function setup(request, env) {
-  const body = await request.json();
   if (await tooMany(env, request, 'setup', 5, 900)) return tooManyResponse();
-  const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM users WHERE role='supervisor'").first();
-  if (count.total || !env.BOOTSTRAP_KEY || body.bootstrapKey !== env.BOOTSTRAP_KEY) return respond({ error:'Setup is unavailable.' },403);
+  const body = await request.json().catch(()=>null);
+  if (!body || body.bootstrapKey !== env.BOOTSTRAP_KEY ||
+    await env.DB.prepare("SELECT 1 FROM users WHERE role='supervisor' LIMIT 1").first()) {
+    return respond({error:'Setup is unavailable.'},403);
+  }
   const fields = ['name','surname','mobile','email','password'];
   if (!fields.every(k => typeof body[k] === 'string' && body[k].trim())) return respond({ error:'Complete every field.' },400);
   if (body.password.length < 10 || body.password.length > 200) return respond({ error: 'Use a password between 10 and 200 characters.' }, 400);
   const person = personFields(body);
   if (person.error) return respond({ error: person.error }, 400);
   const pass = await passwordHash(body.password);
-  await env.DB.prepare("INSERT INTO users (name,surname,mobile,email,password_hash,password_salt,role,status,tier) VALUES (?,?,?,?,?,?, 'supervisor','active',3)").bind(person.name,person.surname,person.mobile,person.email,pass.hash,pass.salt).run();
+  const result = await env.DB.prepare('INSERT INTO users (name,surname,mobile,email,password_hash,password_salt,role,status,tier)'+
+    " SELECT ?,?,?,?,?,?, 'supervisor','active',3 WHERE NOT EXISTS(SELECT 1 FROM users WHERE role='supervisor')")
+    .bind(person.name,person.surname,person.mobile,person.email,pass.hash,pass.salt).run();
+  if (result.meta.changes !== 1) return respond({error:'Setup is unavailable.'},403);
   return respond({ ok:true, message:'Supervisor account created. You can now sign in.' },201);
 }
 

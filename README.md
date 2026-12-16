@@ -36,15 +36,20 @@ Cloudflare bindings (`wrangler.jsonc`): D1 `DB`, R2 `DOCUMENTS`, Durable Object 
    Apply the matching Worker release only after the migration succeeds. See `migrations/README.md`.
 
 4. Add secrets with `npx wrangler secret put NAME`:
-   - `BOOTSTRAP_KEY`, `SUPERVISOR_EMAIL`
+   - `SUPERVISOR_EMAIL`
    - `BREVO_API_KEY`, `BREVO_FROM_EMAIL`, `BREVO_FROM_NAME` (email; Resend via `RESEND_API_KEY` / `RESEND_FROM` is still supported as a fallback)
    - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (push notifications)
    - `MFA_ENCRYPTION_KEY` (a random 32-byte base64/base64url key for encrypted TOTP secrets)
    - `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` (Cloudflare Turnstile, required after five failed sign-ins)
 5. Run `bun install --frozen-lockfile` to prepare and verify `public/`, then deploy with `npx wrangler deploy` (or use a Git-connected Worker build that runs the same command).
-6. Open the app and use "Set up the first supervisor account" once with the bootstrap key.
 
 Without email secrets, notifications are saved to `notification_log` as `queued`. Without VAPID keys, push is switched off.
+
+### First supervisor setup in development
+
+On a fresh development database, set `DEV_SETUP_ORIGIN` to the exact development origin (for example, `http://localhost:8787`) and set `BOOTSTRAP_KEY` to a private value. For local Wrangler development, set both in the gitignored `.dev.vars` file. Open `/dev/setup` on that origin and enter the key to create the first supervisor. The setup API stops creating accounts once a supervisor exists.
+
+Production sign-in uses the existing Owner account. Leave `DEV_SETUP_ORIGIN` unset on production. A fresh production database can be seeded from a clean, initialized development database before deployment, or recovered from an existing production backup.
 
 ## Releasing a new version
 

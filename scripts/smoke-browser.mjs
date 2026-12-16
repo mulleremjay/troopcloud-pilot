@@ -133,7 +133,7 @@ const server=createServer(async(request,response)=>{
     }
     if(url.pathname==='/api/supervisor/events/1/roster')return json(response,{
       event:{id:1,title:events[0].title,supervisor_id:user.id,supervisor_name:user.name,supervisor_surname:user.surname},
-      crew:[],supervisors:[user],suggestions:[replacement]
+      crew:[{id:17,user_id:92,name:'Test',surname:'Crew',role_title:'Crew',tier:1,status:'confirmed',attendance_status:'no_show',has_push:1}],supervisors:[user],suggestions:[replacement]
     });
     if(url.pathname==='/api/calendar'){
       const shift=request.headers['x-smoke-viewer']==='supervisor'?supervisorTodayShift:todayShift;
@@ -215,6 +215,7 @@ try{
   const rosterResponse=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/supervisor/events/1/roster');
   await page.getByRole('button',{name:'Open roster',exact:true}).click();
   assert.equal((await rosterResponse).status(),200);
+  await page.getByRole('img',{name:'Push alerts enabled',exact:true}).waitFor();
   const attendanceDownload=page.getByRole('button',{name:'Download attendance (CSV)',exact:true});
   const rosterHeading=page.getByRole('heading',{name:events[0].title+' roster',exact:true});
   const rosterUrl=page.url(),csvFilename='Open board event – 2027-01-15.csv';

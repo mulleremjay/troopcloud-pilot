@@ -17,3 +17,5 @@ Do **not** apply a TroopCloud D1 migration without first taking and retaining a 
 3. Only then deploy the matching Worker release.
 
 The MFA migration requires a 32-byte base64 or base64url `MFA_ENCRYPTION_KEY` Worker secret. Never commit the export or secret. The operational migration assumes the currently deployed TroopCloud schema (which already received the former request-time columns); take the export first so it can be restored if its preflight fails.
+
+For `0006_launch_audit.sql`, use the [D1 maintenance workflow](../.github/workflows/d1-maintenance.yml) on `main` to create and verify the encrypted backup before applying the migration. Until the migration is applied, the Worker can send critical escalation alerts, but it cannot persist delivery outcomes or schedule retries. Older escalation records are labelled unverified and are not replayed.

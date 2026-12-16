@@ -10,6 +10,7 @@ import { chromium } from 'playwright';
 const root=resolve(join(fileURLToPath(new URL('.',import.meta.url)),'..'));
 const publicDir=join(root,'public');
 const user={id:91,name:'Sam',surname:'Supervisor',role:'supervisor',tier:3,status:'active'};
+const otherSupervisor={id:93,name:'Alex',surname:'Supervisor',role:'supervisor',status:'active'};
 const events=[
   {id:1,hasImage:true,title:'Open board event',startsAt:'2027-01-15T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'open',roles:[{id:11,title:'Guest services',tier:1,capacity:3,assigned:0},{id:14,title:'Box office',tier:4,capacity:1,assigned:0},{id:15,title:'Running Supervisor',tier:2,capacity:2,assigned:0}]},
   {id:2,title:'Cancelled board event',startsAt:'2027-01-16T10:00:00.000Z',city:'Cape Town',venue:'Harbour Hall',status:'cancelled',roles:[{id:12,title:'Guest services',tier:1,capacity:3,assigned:0}]},
@@ -128,7 +129,7 @@ const server=createServer(async(request,response)=>{
     if(superviseIncident){
       const incident=supervisorIncidents.find(item=>item.id===Number(superviseIncident[1]));
       const action=superviseIncident[2];
-      if(action==='options')return json(response,{supervisors:[user],crew:[staffUser]});
+      if(action==='options')return json(response,{supervisors:[otherSupervisor,user],crew:[user,staffUser]});
       const body=JSON.parse(await readRequest(request));
       let update;
       if(action==='acknowledge'){
@@ -143,10 +144,10 @@ const server=createServer(async(request,response)=>{
         update='Assigned to supervisor #'+user.id+'.';
       }
       if(action==='resolve'){
-        assert.equal(body.fixedByUserId,staffUser.id);
+        assert.equal(body.fixedByUserId,otherSupervisor.id);
         assert.equal(body.resolution,'Replaced the loose barrier clamp.');
         incident.fixed_by_user_id=body.fixedByUserId;
-        incident.fixedBy=staffUser;
+        incident.fixedBy=otherSupervisor;
         incident.status='resolved';
         incident.resolved_at=new Date().toISOString();
         incident.resolution=body.resolution;
@@ -855,11 +856,14 @@ try{
   await supervisorPage.getByRole('button',{name:'Resolve',exact:true}).click();
   const resolution=supervisorPage.getByRole('form',{name:'Resolve incident'});
   await resolution.getByLabel('Resolution note').fill('Replaced the loose barrier clamp.');
-  await resolution.getByLabel('Fixed by',{exact:true}).selectOption({label:'Test Crew'});
+  const fixedBy=resolution.getByLabel('Fixed by',{exact:true});
+  assert.deepEqual(await fixedBy.locator('option').allTextContents(),
+    ['Choose a person','Sam Supervisor','Test Crew','Alex Supervisor','Outside help']);
+  await fixedBy.selectOption({label:'Alex Supervisor'});
   await resolution.getByRole('button',{name:'Resolve incident',exact:true}).click();
   await supervisorPage.getByRole('dialog',{name:'Resolve incident'}).getByRole('button',{name:'Resolve incident',exact:true}).click();
   await supervisorPage.locator('.tc-status-chip').filter({hasText:/^Resolved$/}).waitFor();
-  await supervisorPage.locator('.incident-details dd').filter({hasText:/^Test Crew$/}).waitFor();
+  await supervisorPage.locator('.incident-details dd').filter({hasText:/^Alex Supervisor$/}).waitFor();
   await confirmSupervisorAction('Reopen');
   await supervisorPage.locator('.incident-timeline').getByText('Incident reopened.',{exact:true}).waitFor();
 

@@ -257,8 +257,10 @@ function bindSupervisorIncidentActions(page, incident, id, refresh) {
       else if (result !== null) notice('Write a note before submitting.');
     },
     resolve:async () => {
-      const {crew} = await api(path+'/options');
-      if (page.isConnected) showIncidentResolutionForm(page,crew,body=>run(async () => {
+      const {crew,supervisors} = await api(path+'/options');
+      if (!page.isConnected) return;
+      const people = new Map([...crew,...supervisors].map(person=>[incidentNumber(person.id),person]));
+      showIncidentResolutionForm(page,[...people.values()],body=>run(async () => {
         if (await confirm('Resolve incident','Mark this incident resolved and notify the reporter?')) await post('resolve',body);
       }));
     },
@@ -275,7 +277,7 @@ function bindSupervisorIncidentActions(page, incident, id, refresh) {
   });
 }
 
-function showIncidentResolutionForm(page, crew, submit) {
+function showIncidentResolutionForm(page, people, submit) {
   const container = page.querySelector('#incidentResolution');
   if (container.firstElementChild) {
     container.querySelector('textarea').focus();
@@ -285,7 +287,7 @@ function showIncidentResolutionForm(page, crew, submit) {
     '<h2 id="incidentResolutionTitle">Resolve incident</h2><div class="form-grid">'+
     '<label class="full">Resolution note<textarea name="resolution" maxlength="2000" required></textarea></label>'+
     '<label class="full"><span id="incident-fixed-by-label">Fixed by</span><select name="fixedBy" aria-labelledby="incident-fixed-by-label" required>'+
-    '<option value="">Choose a crew member</option>'+crew.map(person=>'<option value="'+incidentNumber(person.id)+'">'+incidentPersonName(person)+'</option>').join('')+
+    '<option value="">Choose a person</option>'+people.map(person=>'<option value="'+incidentNumber(person.id)+'">'+incidentPersonName(person)+'</option>').join('')+
     '<option value="outside">Outside help</option></select></label>'+
     '<label class="full" id="incidentOutsideHelp" hidden>Outside help name<input type="text" name="fixedByText" maxlength="120"></label></div>'+
     '<div class="form-actions"><button class="action" type="submit">Resolve incident</button>'+

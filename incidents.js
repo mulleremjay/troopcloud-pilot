@@ -18,8 +18,10 @@ const SUPERVISOR_SUMMARY = 'SELECT i.*, e.title AS event_title, latest.id AS lat
   ' LEFT JOIN users reporter ON reporter.id=i.reported_by LEFT JOIN users assignee ON assignee.id=i.assigned_to' + LATEST;
 const INCIDENT_ORDER = " ORDER BY CASE i.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'not_affecting' THEN 2 ELSE 3 END, datetime(i.created_at), i.id";
 const ACTIVE_SUPERVISORS = "SELECT id,name,email FROM users WHERE role='supervisor' AND status='active'";
-const ESCALATION_DUE = "status='open' AND priority='critical' AND acknowledged_at IS NULL AND escalated_at IS NULL" +
+const ESCALATION_ACTIVE = "status='open' AND priority='critical' AND acknowledged_at IS NULL";
+const ESCALATION_DUE = ESCALATION_ACTIVE + " AND escalated_at IS NULL" +
   " AND datetime(COALESCE((SELECT created_at FROM incident_updates WHERE incident_id=incidents.id AND kind='reopen' ORDER BY id DESC LIMIT 1),created_at))<=datetime('now','-10 minutes')";
+const ESCALATION_RETRY_MINUTES = [5,10,20];
 
 function positiveId(value) {
   if (typeof value !== 'number' && (typeof value !== 'string' || !/^[1-9]\d*$/.test(value))) return null;
@@ -47,6 +49,10 @@ async function input(request) {
 
 export function incidentTablesReady(env) {
   return env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='incidents'").first();
+}
+
+function escalationDeliveryReady(env) {
+  return env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='incident_escalation_deliveries'").first();
 }
 
 function summary(row) {
@@ -82,11 +88,19 @@ async function detail(env, incident, user, services) {
   const reporter = people.results.find(row => row.id === incident.reported_by);
   const assignee = people.results.find(row => row.id === incident.assigned_to);
   const reporterView = incident.reported_by === user.id;
+  let escalationDelivery;
+  if (user.role === 'supervisor' && incident.escalated_at) {
+    const delivery = await escalationDeliveryReady(env) && await env.DB.prepare(
+      'SELECT status,attempts,channel,accepted_count,last_attempt_at,next_attempt_at FROM incident_escalation_deliveries WHERE incident_id=?'
+    ).bind(incident.id).first();
+    escalationDelivery = delivery || {status:'unverified'};
+  }
   return services.respond({incident:{
     ...summary(incident),
     reporter:person(reporter, user.role === 'supervisor'),
     assignee:person(assignee, reporterView && assignee?.role === 'supervisor' && assignee.status === 'active'),
     fixedBy:person(people.results.find(row => row.id === incident.fixed_by_user_id),false),
+    escalationDelivery,
     timeline:timeline.map(({name,surname,...update}) => ({
       ...update,
       body:escapeText(update.body),
@@ -97,13 +111,14 @@ async function detail(env, incident, user, services) {
 
 // Keep updates, timeline entries and audit entries atomic. Each INSERT is conditional
 // on the prior statement changing a row, which also suppresses duplicate transitions.
-async function change(env, incidentId, userId, statement, kind, body, action) {
+async function change(env, incidentId, userId, statement, kind, body, action, followUp) {
   const [result] = await env.DB.batch([
     statement,
     env.DB.prepare('INSERT INTO incident_updates (incident_id,user_id,kind,body) SELECT ?,?,?,? WHERE changes()=1')
       .bind(incidentId,userId,kind,body),
     env.DB.prepare("INSERT INTO audit_log (actor_user_id,action,target_type,target_id,detail) SELECT ?,?,'incident',?,'' WHERE changes()=1")
-      .bind(userId,'incident.'+action,incidentId)
+      .bind(userId,'incident.'+action,incidentId),
+    ...(followUp ? [followUp] : [])
   ]);
   return result.meta.changes === 1;
 }
@@ -496,17 +511,62 @@ export async function routeIncidents(request, env, user, url, services) {
   return supervisorAction(env,user,incident,action,data,origin,services);
 }
 
-export async function escalateIncidents(env, pushMany) {
+export async function escalateIncidents(env, services) {
   if (!await incidentTablesReady(env)) return;
+  const deliveryReady = await escalationDeliveryReady(env);
   const {results:pending} = await env.DB.prepare('SELECT id FROM incidents WHERE '+ESCALATION_DUE+' ORDER BY created_at,id LIMIT 25').all();
-  if (!pending.length) return;
-  const {results:supervisors} = await env.DB.prepare(ACTIVE_SUPERVISORS).all();
-  const recipients = supervisors.map(user => user.id);
   for (const {id} of pending) {
     const statement = update(env,id,'escalated_at=CURRENT_TIMESTAMP',[],ESCALATION_DUE);
-    if (await change(env,id,null,statement,'escalation','Critical incident still awaiting acknowledgement after 10 minutes.','escalated')) {
-      await pushMany(env,recipients,'Critical incident escalated #'+id,
-        'A critical incident is still awaiting acknowledgement.',incidentLink(id),{incidentId:id});
+    const enqueue = deliveryReady ? env.DB.prepare(
+      'INSERT INTO incident_escalation_deliveries (incident_id) SELECT ? WHERE changes()=1'
+    ).bind(id) : null;
+    const queued = await change(env,id,null,statement,'escalation',
+      'Critical incident still awaiting acknowledgement after 10 minutes.','escalated',enqueue);
+    // A Worker can be deployed before the migration. Preserve the original alert
+    // path until durable delivery becomes available.
+    if (queued && !deliveryReady) {
+      const {results:supervisors} = await env.DB.prepare(ACTIVE_SUPERVISORS).all();
+      await deliverEscalation(env,services,id,supervisors);
     }
   }
+  if (deliveryReady) await processEscalationDeliveries(env,services);
+}
+
+async function processEscalationDeliveries(env,services) {
+  const eligible = 'incident_id IN (SELECT id FROM incidents WHERE '+ESCALATION_ACTIVE+')';
+  const due = "status='pending' AND next_attempt_at<=CURRENT_TIMESTAMP";
+  await env.DB.prepare("UPDATE incident_escalation_deliveries SET status='cancelled',lease_token=NULL"+
+    " WHERE status='pending' AND (lease_token IS NULL OR next_attempt_at<=CURRENT_TIMESTAMP) AND NOT ("+eligible+')').run();
+  const {results:deliveries} = await env.DB.prepare(
+    'SELECT incident_id FROM incident_escalation_deliveries WHERE '+due+' ORDER BY next_attempt_at,incident_id LIMIT 25'
+  ).all();
+  if (!deliveries.length) return;
+  const {results:supervisors} = await env.DB.prepare(ACTIVE_SUPERVISORS).all();
+  for (const {incident_id:id} of deliveries) {
+    const lease = crypto.randomUUID();
+    const claimed = await env.DB.prepare(
+      "UPDATE incident_escalation_deliveries SET lease_token=?,next_attempt_at=datetime('now','+10 minutes')"+
+      ' WHERE incident_id=? AND '+due+' AND '+eligible+' RETURNING attempts'
+    ).bind(lease,id).first();
+    if (!claimed) continue;
+    const {channel,count} = await deliverEscalation(env,services,id,supervisors);
+    const delay = ESCALATION_RETRY_MINUTES[claimed.attempts];
+    const status = count ? 'accepted' : delay ? 'pending' : 'failed';
+    await env.DB.prepare(
+      'UPDATE incident_escalation_deliveries SET status=?,attempts=attempts+1,last_attempt_at=CURRENT_TIMESTAMP,'+
+      "next_attempt_at=datetime('now',?),channel=?,accepted_count=?,lease_token=NULL WHERE incident_id=? AND lease_token=?"
+    ).bind(status,'+'+(delay||0)+' minutes',channel,count,id,lease).run();
+  }
+}
+
+async function deliverEscalation(env,services,id,supervisors) {
+  const subject = 'Critical incident escalated #'+id;
+  const text = 'A critical incident is still awaiting acknowledgement. Sign in to TroopCloud to review it.';
+  const pushed = await services.pushMany(env,supervisors.map(user=>user.id),subject,text,incidentLink(id),{incidentId:id,timeout:8000});
+  if (pushed > 0) return {channel:'push',count:pushed};
+  if (!services.emailReady(env)) return {channel:null,count:0};
+  const emails = await Promise.allSettled(supervisors.map(user=>
+    services.emailNow(env,user.id,subject,{incidentId:id,text},user.email,user.name,null,8000)));
+  const sent = emails.filter(result=>result.status==='fulfilled'&&result.value===true).length;
+  return {channel:sent ? 'email' : null,count:sent};
 }

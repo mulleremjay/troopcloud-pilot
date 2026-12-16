@@ -259,7 +259,9 @@ const server=createServer(async(request,response)=>{
       crew:[{...managedStaff,role_title:'Crew',emergency_name:'Jamie Contact',emergency_phone:'082 777-8899'}]
     });
     if(url.pathname==='/api/calendar'){
-      const shift=request.headers['x-smoke-viewer']==='supervisor'?supervisorTodayShift:todayShift;
+      const supervisor=request.headers['x-smoke-viewer']==='supervisor';
+      const shift=supervisor?{...supervisorTodayShift,title:events[0].title,venue:events[0].venue,call_time:now}:
+        {...todayShift,...unfencedEvent};
       return json(response,{shifts:[shift]});
     }
     if(url.pathname==='/api/events/4')return json(response,{event:unfencedEvent});
@@ -575,10 +577,16 @@ try{
     assert.ok(layout.actionRight<=layout.cardRight+1,'the tier action should fit inside the card at '+width+'px');
   }
   await staffPage.setViewportSize({width:430,height:932});
-  await tierTwoButton.click();
+  await tierTwoButton.press('Enter');
   const longTierDialog=staffPage.getByRole('dialog',{name:'Tier 2 · Seasoned Runner / Clearing Agent'});
   await longTierDialog.getByText(/minimal direction/).waitFor();
-  await longTierDialog.getByRole('button',{name:'Close',exact:true}).click();
+  const closeTierDialog=longTierDialog.getByRole('button',{name:'Close',exact:true});
+  await staffPage.keyboard.press('Tab');
+  assert.equal(await closeTierDialog.evaluate(button=>button===document.activeElement),true);
+  await staffPage.keyboard.press('Shift+Tab');
+  assert.equal(await closeTierDialog.evaluate(button=>button===document.activeElement),true);
+  await staffPage.keyboard.press('Escape');
+  assert.equal(await tierTwoButton.evaluate(button=>button===document.activeElement),true);
 
   await staffPage.getByRole('button',{name:'Needs Tier 4',exact:true}).click();
   const tierDialog=staffPage.getByRole('dialog',{name:'Tier 4 · Box Office Lead'});
@@ -746,6 +754,24 @@ try{
   await staffPage.getByRole('heading',{name:'Spare radio charger',exact:true}).waitFor();
   assert.equal(await staffPage.getByRole('button',{name:'Reopen',exact:true}).count(),0);
 
+  await staffPage.clock.setFixedTime(new Date('2026-12-17T01:30:00Z'));
+  const overnightRequests=[];
+  const captureOvernight=request=>{
+    const url=new URL(request.url());
+    if(url.pathname==='/api/calendar'||url.pathname==='/api/events/4') overnightRequests.push(url.pathname+url.search);
+  };
+  staffPage.on('request',captureOvernight);
+  await staffPage.route(/\/api\/calendar\?view=today$/,route=>route.fulfill({json:{shifts:[{
+    ...todayShift,title:'Overnight crew shift',status:'completed',attendance_status:'checked_in',
+    starts_at:'2026-12-16T20:00:00Z',ends_at:'2026-12-17T01:00:00Z',checked_in_at:'2026-12-16T19:55:00Z'
+  }]}}));
+  await staffPage.locator('[data-view="shifts"]').click();
+  await staffPage.getByRole('button',{name:'Today',exact:true}).click();
+  await staffPage.locator('.tc-today-card').getByRole('heading',{name:'Overnight crew shift'}).waitFor();
+  await staffPage.getByRole('button',{name:'Check out',exact:true}).waitFor();
+  assert.deepEqual(overnightRequests,['/api/calendar?view=today']);
+  staffPage.off('request',captureOvernight);
+
   const reportedAt=minutes=>new Date(Date.now()-minutes*60000).toISOString();
   const supervisorReport=(id,title,priority,event,minutes,status='open')=>({
     id,title,priority,status,event_id:event.id,event_title:event.title,category:'safety',
@@ -756,7 +782,8 @@ try{
   supervisorIncidents.push(
     supervisorReport(73,'Loose queue sign','high',events[0],40),
     supervisorReport(72,'New critical report','critical',events[1],20),
-    {...supervisorReport(71,'Queue barrier','critical',events[0],35),hasPhoto:true},
+    {...supervisorReport(71,'Queue barrier','critical',events[0],35),hasPhoto:true,
+      escalationDelivery:{status:'accepted',channel:'email',attempts:2}},
     {...supervisorReport(74,'Spare gate fixed','can_wait',events[0],70,'resolved'),resolved_at:reportedAt(60)}
   );
   const supervisorPage=await browser.newPage();
@@ -782,6 +809,7 @@ try{
   assert.equal(await supervisorQueue.getByRole('heading').count(),1);
   await supervisorQueue.getByRole('button',{name:/Open incident #71/}).click();
   await supervisorPage.getByRole('img',{name:'Photo attached to incident #71'}).waitFor();
+  await supervisorPage.getByText('Accepted by email provider',{exact:true}).waitFor();
   const wa=await supervisorPage.getByRole('link',{name:'WhatsApp',exact:true}).getAttribute('href');
   assert.equal(new URL(wa).searchParams.get('text'),"Hi Test, about the incident 'Queue barrier' (TroopCloud #71) at Open board event: ");
   assert.equal(await supervisorPage.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:+27821234567');

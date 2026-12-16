@@ -8,16 +8,18 @@ import worker from '../worker.js';
 
 const schema = readFileSync(new URL('../schema.sql',import.meta.url),'utf8');
 const migration = readFileSync(new URL('../migrations/0005_incidents.sql',import.meta.url),'utf8');
+const launchMigration = readFileSync(new URL('../migrations/0006_launch_audit.sql',import.meta.url),'utf8');
 const api = '/api/incidents';
 const dashboard = '/api/supervisor/incidents';
 const report = {category:'printer_tickets',priority:'high',title:'Printer is offline',description:'Cannot print',location:'Box office 2'};
 const png = new Uint8Array([137,80,78,71,13,10,26,10,0]);
 const ids = {owner:1, supervisor:2, standbySupervisor:3, reporter:4, other:5, disabled:6};
 
-function fixture(t,{push=false,hasMigration=true}={}) {
+function fixture(t,{push=false,hasMigration=true,hasLaunchMigration=true}={}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  db.exec(hasMigration ? schema : schema.replace(migration,''));
+  const withIncidents = hasMigration ? schema : schema.replace(migration,'');
+  db.exec(hasLaunchMigration ? withIncidents : withIncidents.replace(launchMigration,''));
   for (const [name,id] of Object.entries(ids)) {
     const role = id <= 3 || name === 'disabled' ? 'supervisor' : 'staff';
     const status = name === 'disabled' ? 'disabled' : 'active';
@@ -104,6 +106,14 @@ function photo(bytes,type) {
   return form;
 }
 
+function testRecoveryCode(db,userId=ids.owner) {
+  const code='ABCD-EFGH';
+  db.prepare("INSERT INTO user_mfa (user_id,secret_ciphertext,enabled) VALUES (?,'test recovery enrolment',1)").run(userId);
+  db.prepare('INSERT INTO mfa_recovery_codes (user_id,code_hash) VALUES (?,?)')
+    .run(userId,createHash('sha256').update(code.replace('-','')).digest('base64'));
+  return code;
+}
+
 test('the incident migration is idempotent and matches fresh schema',t=>{
   const {db} = fixture(t,{hasMigration:false});
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='incidents'").get(),undefined);
@@ -113,6 +123,15 @@ test('the incident migration is idempotent and matches fresh schema',t=>{
   const sql = "SELECT name,sql FROM sqlite_master WHERE tbl_name IN ('incidents','incident_updates') ORDER BY name";
   assert.deepEqual(db.prepare(sql).all(),fresh.prepare(sql).all());
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('the launch audit migration is idempotent and matches fresh schema',t=>{
+  const {db} = fixture(t,{hasLaunchMigration:false});
+  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='incident_escalation_deliveries'").get(),undefined);
+  db.exec(launchMigration);
+  db.exec(launchMigration);
+  const sql="SELECT name,sql FROM sqlite_master WHERE tbl_name='incident_escalation_deliveries' OR name='idx_staff_documents_retention' ORDER BY name";
+  assert.deepEqual(db.prepare(sql).all(),fixture(t).db.prepare(sql).all());
 });
 
 test('incident creation validates input and event membership and records a timeline and audit',async t=>{
@@ -351,7 +370,8 @@ test('deleting events unlinks incidents, and deleting staff cleans up incidents 
   assert.equal((await request('/api/supervisor/events/10',{user:'supervisor',method:'DELETE'})).status,200);
   assert.deepEqual(db.prepare('SELECT event_id FROM incidents').all().map(row=>row.event_id),[null,null]);
   assert.equal(db.prepare("SELECT COUNT(*) AS total FROM incident_updates WHERE body='Linked event removed.'").get().total,2);
-  assert.equal((await request('/api/supervisor/users/'+ids.reporter,{user:'owner',method:'DELETE'})).status,200);
+  const mfaCode=testRecoveryCode(db);
+  assert.equal((await request('/api/supervisor/users/'+ids.reporter,{user:'owner',method:'DELETE',body:{mfaCode}})).status,200);
   assert.equal(db.prepare('SELECT id FROM incidents WHERE id=?').get(id),undefined);
   assert.equal(db.prepare('SELECT id FROM incident_updates WHERE incident_id=?').get(id),undefined);
   assert.equal(db.prepare('SELECT fixed_by_user_id FROM incidents WHERE id=?').get(retained).fixed_by_user_id,null);
@@ -361,8 +381,115 @@ test('deleting events unlinks incidents, and deleting staff cleans up incidents 
 });
 
 test('incident rollout can wait for the migration without breaking cron or staff deletion',async t=>{
-  const {request,cron} = fixture(t,{hasMigration:false});
+  const {db,request,cron} = fixture(t,{hasMigration:false,hasLaunchMigration:false});
   assert.equal((await request(api+'/mine')).status,503);
   await cron();
-  assert.equal((await request('/api/supervisor/users/'+ids.other,{user:'owner',method:'DELETE'})).status,200);
+  assert.equal((await request('/api/supervisor/users/'+ids.other,{user:'owner',method:'DELETE',body:{mfaCode:testRecoveryCode(db)}})).status,200);
+});
+
+test('permanent deletion requires Owner or Co-owner access and fresh MFA',async t=>{
+  const {db,env,request} = fixture(t);
+  const path='/api/supervisor/users/'+ids.reporter;
+  const mfaCode=testRecoveryCode(db);
+  env.MFA_ENCRYPTION_KEY=Buffer.alloc(32,1).toString('base64');
+  const remove=(user,code)=>request(path,{user,method:'DELETE',body:{mfaCode:code}});
+  assert.equal((await remove('supervisor',mfaCode)).status,403);
+  assert.equal((await remove('owner','')).status,403);
+  assert.equal((await request('/api/mfa/setup',{user:'owner',body:{}})).status,403);
+  assert.equal(db.prepare('SELECT enabled FROM user_mfa WHERE user_id=?').get(ids.owner).enabled,1);
+  const history=async user=>(await (await request(path+'/history',{user})).json()).canDeleteStaff;
+  assert.equal(await history('supervisor'),false);
+  assert.equal(await history('owner'),true);
+  db.prepare("INSERT INTO owner_access (user_id,role,granted_by) VALUES (?,'co_owner',?)").run(ids.supervisor,ids.owner);
+  assert.equal(await history('supervisor'),true);
+  assert.equal((await remove('supervisor',testRecoveryCode(db,ids.supervisor))).status,200);
+  assert.ok(db.prepare('SELECT used_at FROM mfa_recovery_codes WHERE user_id=?').get(ids.supervisor).used_at);
+});
+
+test('critical escalation retries and records provider acceptance through fallback email',async t=>{
+  const {db,env,create,request,cron}=fixture(t);
+  const id=await create({eventId:10,priority:'critical'});
+  db.prepare("UPDATE incidents SET created_at=datetime('now','-11 minutes') WHERE id=?").run(id);
+  const delivery=()=>db.prepare('SELECT * FROM incident_escalation_deliveries WHERE incident_id=?').get(id);
+  await Promise.all([cron(),cron()]);
+  assert.equal(delivery().attempts,1);
+  assert.equal(delivery().status,'pending');
+  assert.equal(delivery().accepted_count,0);
+  assert.equal(db.prepare("SELECT COUNT(*) total FROM incident_updates WHERE kind='escalation'").get().total,1);
+  env.BREVO_API_KEY='test';
+  env.BREVO_FROM_EMAIL='alerts@example.invalid';
+  let emailAttempts=0;
+  t.mock.method(globalThis,'fetch',async()=>{
+    emailAttempts++;
+    return new Response(null,{status:202});
+  });
+  await cron();
+  assert.equal(emailAttempts,0);
+  db.prepare("UPDATE incident_escalation_deliveries SET next_attempt_at=datetime('now','-1 minute') WHERE incident_id=?").run(id);
+  await Promise.all([cron(),cron()]);
+  assert.equal(emailAttempts,3);
+  assert.equal(delivery().status,'accepted');
+  assert.equal(delivery().attempts,2);
+  assert.equal(delivery().channel,'email');
+  assert.equal(delivery().accepted_count,3);
+  const {incident}=await (await request(api+'/'+id,{user:'supervisor'})).json();
+  assert.equal(incident.escalationDelivery.status,'accepted');
+  const own=await (await request(api+'/'+id)).json();
+  assert.equal(own.incident.escalationDelivery,undefined);
+});
+
+test('critical escalation eventually shows failure and stops retrying acknowledged incidents',async t=>{
+  const {db,create,request,cron}=fixture(t);
+  const failed=await create({priority:'critical'});
+  const stopped=await create({priority:'critical'});
+  db.prepare("UPDATE incidents SET created_at=datetime('now','-11 minutes')").run();
+  await cron();
+  await request(dashboard+'/'+stopped+'/acknowledge',{user:'supervisor',body:{}});
+  await cron();
+  assert.equal(db.prepare('SELECT status FROM incident_escalation_deliveries WHERE incident_id=?').get(stopped).status,'cancelled');
+  for(let retry=0;retry<4;retry++){
+    db.prepare("UPDATE incident_escalation_deliveries SET next_attempt_at=datetime('now','-1 minute')").run();
+    await cron();
+  }
+  const rows=db.prepare('SELECT incident_id,status,attempts FROM incident_escalation_deliveries ORDER BY incident_id').all();
+  assert.deepEqual(rows.map(row=>[row.incident_id,row.status,row.attempts]),[[failed,'failed',4],[stopped,'cancelled',1]]);
+});
+
+test('critical alerts still send before the durable delivery migration',async t=>{
+  const {db,create,request,cron,delivered}=fixture(t,{hasLaunchMigration:false,push:true});
+  const id=await create({priority:'critical'});
+  delivered.length=0;
+  db.prepare("UPDATE incidents SET created_at=datetime('now','-11 minutes')").run();
+  await cron();
+  assert.equal(delivered.length,3);
+  const {incident}=await (await request(api+'/'+id,{user:'supervisor'})).json();
+  assert.equal(incident.escalationDelivery.status,'unverified');
+});
+
+test('the five-minute job removes expired bank documents while retaining current retry files',async t=>{
+  const {db,env,request,cron,objects}=fixture(t);
+  const insert=db.prepare("INSERT INTO staff_documents (user_id,kind,object_key,original_name,content_type,size_bytes,status,uploaded_at,downloaded_at) VALUES (?,'bank_confirmation',?,'bank.pdf','application/pdf',1,?,datetime('now',?),datetime('now',?))");
+  for(const [key,status,uploadAge,downloadAge] of [
+    ['expired-retry','downloaded','-2 days','-24 hours'],
+    ['recent-retry','downloaded','-2 days','-23 hours'],
+    ['unprocessed','stored','-30 days',null]
+  ]){
+    insert.run(ids.reporter,key,status,uploadAge,downloadAge);
+    objects.set(key,{body:new Uint8Array(1)});
+  }
+  const listing=await (await request('/api/supervisor/documents',{user:'owner'})).json();
+  assert.equal(listing.documents.length,1);
+  assert.equal(listing.documents[0].id,2);
+  const remove=env.DOCUMENTS.delete;
+  let retryFailed=false;
+  t.mock.method(env.DOCUMENTS,'delete',async key=>{
+    if(key==='expired-retry'&&!retryFailed){retryFailed=true;throw new Error('Temporary R2 failure')}
+    return remove(key);
+  });
+  await cron();
+  assert.deepEqual([...objects.keys()],['expired-retry','recent-retry']);
+  await cron();
+  assert.deepEqual([...objects.keys()],['recent-retry']);
+  assert.deepEqual(db.prepare('SELECT status FROM staff_documents ORDER BY id').all().map(row=>row.status),
+    ['downloaded_deleted','downloaded','expired_deleted']);
 });

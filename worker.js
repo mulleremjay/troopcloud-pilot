@@ -12,7 +12,7 @@ const encoder = new TextEncoder();
 const requestContext = new AsyncLocalStorage();
 const DUMMY_SALT = 'AAAAAAAAAAAAAAAAAAAAAA==';
 const MAX_STAFF_TIER = 4;
-const incidentServices = { respond, tooMany, defer, email, pushMany };
+const incidentServices = { respond, tooMany, defer, email, emailNow, emailReady, pushMany };
 
 function parseStaffTier(value){
   if(typeof value!=='number'&&typeof value!=='string')return null;
@@ -43,11 +43,11 @@ export default {
   },
   async scheduled(controller,env,ctx) {
     if(controller.cron==='*/5 * * * *'){
-      ctx.waitUntil(Promise.all([expireChatBreaks(env),sendScheduledEventReminders(env),escalateIncidents(env,pushMany)]));
+      ctx.waitUntil(Promise.all([expireChatBreaks(env),sendScheduledEventReminders(env),escalateIncidents(env,incidentServices),expireSecureDocuments(env)]));
       return;
     }
     if(controller.cron==='0 2 * * *'){
-      ctx.waitUntil(Promise.all([expireSecureDocuments(env),purgeExpired(env)]));
+      ctx.waitUntil(purgeExpired(env));
     }
   }
 };
@@ -82,7 +82,7 @@ async function api(request, env, url, ctx) {
   }
   if (method === 'GET' && path === '/api/me') return respond({ user });
   if (method === 'GET' && path === '/api/mfa/status') return mfaStatus(env,user);
-  if (method === 'POST' && path === '/api/mfa/setup') return beginMfaSetup(env,user);
+  if (method === 'POST' && path === '/api/mfa/setup') return beginMfaSetup(request,env,user);
   if (method === 'POST' && path === '/api/mfa/confirm') return confirmMfaSetup(request,env,user);
   if (method === 'POST' && path === '/api/mfa/recovery-codes') return regenerateMfaRecoveryCodes(request,env,user);
   if (method === 'GET' && path === '/api/notifications') return notifications(env,user,url);
@@ -97,7 +97,7 @@ async function api(request, env, url, ctx) {
   if (method === 'GET' && path === '/api/profile/photo') return profilePhoto(env,user,user.id);
   if (method === 'GET' && path === '/api/availability') return availability(env,user);
   if (method === 'POST' && path === '/api/availability') return saveAvailability(request,env,user);
-  if (method === 'GET' && path === '/api/calendar') return calendar(env,user);
+  if (method === 'GET' && path === '/api/calendar') return calendar(env,user,url.searchParams.get('view')==='today');
   if (method === 'GET' && path === '/api/documents') return myDocuments(env,user);
   if (method === 'POST' && path === '/api/documents/bank-confirmation') return uploadBankConfirmation(request,env,user);
   if (method === 'GET' && path === '/api/events') return events(env, user);
@@ -145,11 +145,11 @@ async function api(request, env, url, ctx) {
     if (method === 'GET' && /\/api\/supervisor\/documents\/\d+\/download$/.test(path)) return downloadDocument(request,env,user,numberIn(path));
     if (method === 'GET' && path === '/api/supervisor/pending') return pending(env,user);
     if (method === 'GET' && path === '/api/supervisor/staff') return staffDirectory(env);
-    if (method === 'GET' && /\/api\/supervisor\/users\/\d+\/history$/.test(path)) return staffHistory(env,numberIn(path));
+    if (method === 'GET' && /\/api\/supervisor\/users\/\d+\/history$/.test(path)) return staffHistory(env,user,numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/users\/\d+\/approve$/.test(path)) return approve(env,user, numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/users\/\d+\/decline$/.test(path)) return declinePendingStaff(env,user, numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/users\/\d+\/status$/.test(path)) return staffStatus(request, env,user, numberIn(path));
-    if (method === 'DELETE' && /\/api\/supervisor\/users\/\d+$/.test(path)) return deleteStaff(env,user,numberIn(path));
+    if (method === 'DELETE' && /\/api\/supervisor\/users\/\d+$/.test(path)) return deleteStaff(request,env,user,numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/users\/\d+\/tier$/.test(path)) return staffTier(request, env,user, numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/assignments\/\d+\/approve$/.test(path)) return approveAssignment(env,user, numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/assignments\/\d+\/decline$/.test(path)) return declineAssignment(env,user, numberIn(path));
@@ -440,7 +440,8 @@ async function unsubscribePush(request,env,user){
 // One query to find every subscription, parallel delivery, one batch to log results.
 async function pushMany(env,userIds,title,body,url='/',options={}){
   const ids=[...new Set((userIds||[]).map(Number).filter(Boolean))];
-  if(!pushReady(env)||!ids.length)return;
+  if(!pushReady(env)||!ids.length)return 0;
+  let accepted=0;
   try{
     
     const subs=[];
@@ -449,12 +450,13 @@ async function pushMany(env,userIds,title,body,url='/',options={}){
       const rows=await env.DB.prepare('SELECT id,user_id,endpoint,p256dh,auth FROM push_subscriptions WHERE user_id IN ('+chunk.map(()=>'?').join(',')+')').bind(...chunk).all();
       subs.push(...rows.results);
     }
-    if(!subs.length)return;
+    if(!subs.length)return 0;
     webpush.setVapidDetails(env.VAPID_SUBJECT,env.VAPID_PUBLIC_KEY,env.VAPID_PRIVATE_KEY);
     const payload=JSON.stringify({title,body,url,icon:'/icons/troopcloud-icon-192-v2.png'});
     const results=await Promise.all(subs.map(async sub=>{
       try{
-        const delivered=await webpush.sendNotification({endpoint:sub.endpoint,keys:{p256dh:sub.p256dh,auth:sub.auth}},payload,{TTL:86400});
+        const deliveryOptions=options.timeout?{TTL:86400,timeout:options.timeout}:{TTL:86400};
+        const delivered=await webpush.sendNotification({endpoint:sub.endpoint,keys:{p256dh:sub.p256dh,auth:sub.auth}},payload,deliveryOptions);
         return {sub,status:delivered.statusCode>=200&&delivered.statusCode<300?'sent':'failed',gone:false};
       }catch(error){
         const code=Number(error?.statusCode||0);
@@ -462,6 +464,7 @@ async function pushMany(env,userIds,title,body,url='/',options={}){
         return {sub,status:'failed',gone:code===404||code===410};
       }
     }));
+    accepted=results.filter(result=>result.status==='sent').length;
     const statements=[];
     for(const result of results){
       if(options.logSuccess!==false||result.status==='failed')statements.push(env.DB.prepare('INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)').bind(result.sub.user_id,'push',redactNotificationLog(title),notificationLogBody(body,options.eventId,options.incidentId),result.status));
@@ -469,6 +472,7 @@ async function pushMany(env,userIds,title,body,url='/',options={}){
     }
     for(let i=0;i<statements.length;i+=50)await env.DB.batch(statements.slice(i,i+50));
   }catch(error){console.error('Push notification setup failed',String(error))}
+  return accepted;
 }
 function push(env,userId,title,body,url='/',eventId=null){return userId?defer(pushMany(env,[userId],title,body,url,{eventId})):Promise.resolve()}
 async function pushSupervisors(env,title,body,url='/'){
@@ -657,9 +661,15 @@ async function verifyMfaAction(request,env,user,code,action){
   if(await recordMfaFailure(env,request,user,action))return respond({error:'Too many incorrect security codes. Please wait five minutes and try again.'},429,{'Retry-After':'300'});
   return respond({error:'Enter a valid six-digit authenticator code or unused recovery code.',mfaRequired:true},403);
 }
-async function beginMfaSetup(env,user){
+async function beginMfaSetup(request,env,user){
   if(!await mfaRoleRequired(env,user))return respond({error:'MFA setup is available only to Owner, Co-owner and finance-document administrator accounts.'},403);
   if(!await mfaEncryptionKey(env))return respond({error:'MFA is not configured yet. Ask the Owner to add the MFA encryption secret.'},503);
+  const existing=await env.DB.prepare('SELECT enabled FROM user_mfa WHERE user_id=?').bind(user.id).first();
+  if(existing?.enabled){
+    const body=await request.json().catch(()=>({}));
+    const verified=await verifyMfaAction(request,env,user,body.mfaCode,'mfa.setup_replace');
+    if(verified)return verified;
+  }
   const secret=base32Encode(crypto.getRandomValues(new Uint8Array(20))),ciphertext=await encryptMfaSecret(env,secret);
   await env.DB.batch([
     env.DB.prepare("INSERT INTO user_mfa (user_id,secret_ciphertext,enabled,updated_at) VALUES (?,?,0,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET secret_ciphertext=excluded.secret_ciphertext,enabled=0,enrolled_at=NULL,updated_at=CURRENT_TIMESTAMP").bind(user.id,ciphertext),
@@ -714,17 +724,36 @@ async function createRecoveryCodes(env,actor){if(!await isOwner(env,actor))retur
 async function recoverCoOwnerAccess(request,env,user){if(await tooMany(env,request,'coowner-recover',5,600,String(user.id)))return tooManyResponse();const body=await request.json(),code=String(body.code||'').trim().toUpperCase();if(code.length<10)return respond({error:'Enter a valid emergency recovery code.'},400);const record=await env.DB.prepare("SELECT * FROM emergency_recovery_codes WHERE code_hash=? AND used_at IS NULL").bind(await tokenHash(code)).first();if(!record)return respond({error:'This recovery code is invalid or has already been used.'},400);await env.DB.batch([env.DB.prepare("UPDATE emergency_recovery_codes SET used_at=CURRENT_TIMESTAMP,used_by=? WHERE id=?").bind(user.id,record.id),env.DB.prepare("INSERT INTO owner_access (user_id,role,granted_by) VALUES (?,'co_owner',?) ON CONFLICT(user_id) DO UPDATE SET role='co_owner',granted_by=excluded.granted_by,granted_at=CURRENT_TIMESTAMP").bind(user.id,record.created_by)]);await audit(env,user,'co_owner.recovery_code_claimed','user',user.id,'');return respond({ok:true})}
 async function availability(env,user){const rows=await env.DB.prepare("SELECT day_of_week,available,note FROM staff_availability WHERE user_id=? ORDER BY day_of_week").bind(user.id).all();return respond({availability:rows.results})}
 async function saveAvailability(request,env,user){const body=await request.json(),days=Array.isArray(body.days)?body.days:[];if(days.some(d=>!Number.isInteger(Number(d.day))||Number(d.day)<0||Number(d.day)>6))return respond({error:'Availability contains an invalid day.'},400);await env.DB.batch(days.map(d=>env.DB.prepare("INSERT INTO staff_availability (user_id,day_of_week,available,note,updated_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(user_id,day_of_week) DO UPDATE SET available=excluded.available,note=excluded.note,updated_at=CURRENT_TIMESTAMP").bind(user.id,Number(d.day),d.available?1:0,String(d.note||'').slice(0,200))));await audit(env,user,'availability.updated','user',user.id,'Weekly availability updated');return respond({ok:true})}
-async function calendar(env,user){
+async function calendar(env,user,today=false){
   const eventEnd=eventEndSql('e',await eventsHaveEndsAt(env));
-  const rows=await env.DB.prepare(`SELECT e.id,e.title,e.venue,e.city,e.map_location,e.call_time,e.starts_at,${eventEnd} ends_at,e.status,CASE WHEN a.status='requested' AND w.assignment_id IS NOT NULL THEN 'standby' ELSE a.status END assignment_status,r.title role_title,t.status attendance_status,t.checked_in_at,t.checked_out_at,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed,(COALESCE(e.image_key,'')<>'' AND (a.status='confirmed' OR (e.status='open' AND datetime(e.starts_at)>datetime('now')))) hasImage FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.user_id=? AND a.status IN ('requested','confirmed') AND e.status NOT IN ('cancelled','completed')
+  const staffEvents=today
+    ? "a.status='confirmed' AND (e.status IN ('open','closed') OR (e.status='completed' AND t.checked_in_at IS NOT NULL AND t.checked_out_at IS NULL))"
+    : "a.status IN ('requested','confirmed') AND e.status NOT IN ('cancelled','completed')";
+  const todayFields=today?', e.checkin_lat,e.checkin_lng,e.checkin_radius_m,s.name supervisor_name,s.mobile supervisor_mobile':'';
+  const rows=await env.DB.prepare(`SELECT e.id,e.title,e.venue,e.city,e.map_location,e.call_time,e.starts_at,${eventEnd} ends_at,e.status,
+      CASE WHEN a.status='requested' AND w.assignment_id IS NOT NULL THEN 'standby' ELSE a.status END assignment_status,r.title role_title,
+      t.status attendance_status,t.checked_in_at,t.checked_out_at,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed,
+      (COALESCE(e.image_key,'')<>'' AND (a.status='confirmed' OR (e.status='open' AND datetime(e.starts_at)>datetime('now')))) hasImage${todayFields}
+    FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id
+    LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id
+    ${today?"LEFT JOIN users s ON s.id=e.supervisor_id AND s.status='active'":''}
+    WHERE a.user_id=? AND ${staffEvents}
     UNION ALL
-    SELECT e.id,e.title,e.venue,e.city,e.map_location,e.call_time,e.starts_at,${eventEnd} ends_at,e.status,'confirmed','Event supervisor',NULL,NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),(SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed'),(COALESCE(e.image_key,'')<>'' AND (?='supervisor' OR (e.status='open' AND datetime(e.starts_at)>datetime('now')))) FROM events e WHERE e.supervisor_id=? AND e.status NOT IN ('cancelled','completed') AND NOT EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? AND a.status IN ('requested','confirmed'))
+    SELECT e.id,e.title,e.venue,e.city,e.map_location,e.call_time,e.starts_at,${eventEnd} ends_at,e.status,'confirmed','Event supervisor',
+      NULL,NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),
+      (SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed'),
+      (COALESCE(e.image_key,'')<>'' AND (?='supervisor' OR (e.status='open' AND datetime(e.starts_at)>datetime('now'))))${today?',NULL,NULL,NULL,NULL,NULL':''}
+    FROM events e WHERE e.supervisor_id=? AND e.status NOT IN ('cancelled','completed') AND NOT EXISTS
+      (SELECT 1 FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? AND a.status IN ('requested','confirmed'))
     ORDER BY starts_at`).bind(user.id,user.role,user.id,user.id).all();
-  return respond({shifts:rows.results});
+  const shifts=today?rows.results.map(({checkin_lat,checkin_lng,checkin_radius_m,...shift})=>({
+    ...shift,checkin_required:hasCheckinLocation({checkin_lat,checkin_lng,checkin_radius_m})
+  })):rows.results;
+  return respond({shifts});
 }
 async function myDocuments(env,user){const rows=await env.DB.prepare("SELECT id,kind,original_name,status,uploaded_at,downloaded_at,deleted_at FROM staff_documents WHERE user_id=? ORDER BY id DESC").bind(user.id).all();return respond({configured:Boolean(env.DOCUMENTS),documents:rows.results})}
 async function uploadBankConfirmation(request,env,user){if(!env.DOCUMENTS)return respond({error:'Secure document storage is not connected yet.'},503);const form=await request.formData(),file=form.get('file');if(form.get('privacyAcknowledged')!=='on')return respond({error:'Confirm that this is your own bank confirmation and that it may be processed for payment purposes.'},400);if(!(file instanceof File))return respond({error:'Choose a bank confirmation file.'},400);if(file.size>8*1024*1024)return respond({error:'File must be 8 MB or smaller.'},400);const allowed=['application/pdf','image/jpeg','image/png'];if(!allowed.includes(file.type))return respond({error:'Upload a PDF, JPG or PNG bank confirmation.'},400);const previous=await env.DB.prepare("SELECT id,object_key FROM staff_documents WHERE user_id=? AND kind='bank_confirmation' AND status IN ('stored','downloaded')").bind(user.id).all(),key='bank-confirmations/'+user.id+'/'+crypto.randomUUID();await env.DOCUMENTS.put(key,file.stream(),{httpMetadata:{contentType:file.type,contentDisposition:'attachment; filename="'+safeFileName(file.name)+'"'}});await env.DB.batch([env.DB.prepare("UPDATE staff_documents SET status='superseded' WHERE user_id=? AND kind='bank_confirmation' AND status IN ('stored','downloaded')").bind(user.id),env.DB.prepare("INSERT INTO staff_documents (user_id,kind,object_key,original_name,content_type,size_bytes,privacy_acknowledged_at) VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)").bind(user.id,'bank_confirmation',key,safeFileName(file.name),file.type,file.size)]);await Promise.all((previous.results||[]).map(async document=>{try{await env.DOCUMENTS.delete(document.object_key);await env.DB.prepare("UPDATE staff_documents SET status='superseded_deleted',deleted_at=CURRENT_TIMESTAMP WHERE id=? AND status='superseded'").bind(document.id).run()}catch(error){console.error('Superseded document cleanup failed',String(error))}}));await audit(env,user,'document.uploaded','user',user.id,'Bank confirmation uploaded with privacy acknowledgement');return respond({ok:true})}
-async function documents(env,user){if(!await hasFinanceDocumentAccess(env,user))return respond({error:'Finance-document access is required.'},403);const rows=await env.DB.prepare("SELECT d.id,d.kind,d.original_name,d.size_bytes,d.status,d.uploaded_at,d.downloaded_at,u.name,u.surname,u.email FROM staff_documents d JOIN users u ON u.id=d.user_id WHERE d.status='stored' OR (d.status='downloaded' AND datetime(d.downloaded_at)>=datetime('now','-24 hours')) ORDER BY d.uploaded_at DESC").all();return respond({configured:Boolean(env.DOCUMENTS),documents:rows.results})}
+async function documents(env,user){if(!await hasFinanceDocumentAccess(env,user))return respond({error:'Finance-document access is required.'},403);const rows=await env.DB.prepare("SELECT d.id,d.kind,d.original_name,d.size_bytes,d.status,d.uploaded_at,d.downloaded_at,u.name,u.surname,u.email FROM staff_documents d JOIN users u ON u.id=d.user_id WHERE (d.status='stored' AND datetime(d.uploaded_at)>datetime('now','-30 days')) OR (d.status='downloaded' AND datetime(d.downloaded_at)>datetime('now','-24 hours')) ORDER BY d.uploaded_at DESC").all();return respond({configured:Boolean(env.DOCUMENTS),documents:rows.results})}
 // The file is read fully into memory (8 MB maximum) before its 24-hour retry window begins, so a
 // failed read can no longer lose the only copy of a payroll document.
 async function downloadDocument(request,env,user,id){
@@ -734,7 +763,7 @@ async function downloadDocument(request,env,user,id){
   const verified=await verifyMfaAction(request,env,user,request.headers.get('X-TroopCloud-MFA'),'document.download');if(verified)return verified;
   const reason=safeText(request.headers.get('X-Document-Download-Reason'),250);
   if(!reason||reason.length<8)return respond({error:'Enter a short processing reason before downloading this document.'},400);
-  const doc=await env.DB.prepare("UPDATE staff_documents SET status='downloading',download_claimed_at=CURRENT_TIMESTAMP,downloaded_by=?,download_reason=? WHERE id=? AND (status='stored' OR (status='downloaded' AND datetime(downloaded_at)>=datetime('now','-24 hours'))) RETURNING *").bind(user.id,reason,id).first();
+  const doc=await env.DB.prepare("UPDATE staff_documents SET status='downloading',download_claimed_at=CURRENT_TIMESTAMP,downloaded_by=?,download_reason=? WHERE id=? AND ((status='stored' AND datetime(uploaded_at)>datetime('now','-30 days')) OR (status='downloaded' AND datetime(downloaded_at)>datetime('now','-24 hours'))) RETURNING *").bind(user.id,reason,id).first();
   if(!doc)return respond({error:'Document is unavailable or its 24-hour retry window has ended.'},404);
   try{
     const object=await env.DOCUMENTS.get(doc.object_key);
@@ -744,7 +773,7 @@ async function downloadDocument(request,env,user,id){
     const owner=await env.DB.prepare('SELECT name,email FROM users WHERE id=?').bind(doc.user_id).first();
     await audit(env,user,retry?'document.download_retried':'document.downloaded','document',id,reason);
     if(owner?.email){
-      await email(env,doc.user_id,'Your bank confirmation was accessed','An authorised finance administrator accessed your bank confirmation for payment processing. The file remains encrypted in TroopCloud for 24 hours only so a failed transfer can be retried, then it is deleted.',owner.email,owner.name);
+      await email(env,doc.user_id,'Your bank confirmation was accessed','An authorised finance administrator accessed your bank confirmation for payment processing. The encrypted file stays available for a 24-hour retry window and is then queued for automatic deletion.',owner.email,owner.name);
       await push(env,doc.user_id,'Bank confirmation accessed','An authorised administrator downloaded your bank confirmation for payment processing.','/');
     }
     return new Response(data,{headers:{'Content-Type':doc.content_type,'Content-Disposition':'attachment; filename="'+safeFileName(doc.original_name)+'"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -756,14 +785,15 @@ async function downloadDocument(request,env,user,id){
 async function expireSecureDocuments(env){
   if(!env.DOCUMENTS)return;
   try{
-    
     await env.DB.prepare("UPDATE staff_documents SET status=CASE WHEN downloaded_at IS NULL THEN 'stored' ELSE 'downloaded' END,download_claimed_at=NULL,downloaded_by=NULL WHERE status='downloading' AND datetime(download_claimed_at)<datetime('now','-15 minutes')").run();
-    const stale=await env.DB.prepare("SELECT id,object_key,status FROM staff_documents WHERE status='superseded' OR (status='stored' AND uploaded_at<datetime('now','-30 days')) OR (status='downloaded' AND datetime(downloaded_at)<datetime('now','-24 hours'))").all();
+    const stale=await env.DB.prepare("SELECT id,object_key,status FROM staff_documents WHERE status='superseded' OR (status='stored' AND datetime(uploaded_at)<=datetime('now','-30 days')) OR (status='downloaded' AND datetime(downloaded_at)<=datetime('now','-24 hours')) ORDER BY uploaded_at,id LIMIT 50").all();
     await Promise.all((stale.results||[]).map(async doc=>{
-      await env.DOCUMENTS.delete(doc.object_key);
-      const status=doc.status==='superseded'?'superseded_deleted':doc.status==='downloaded'?'downloaded_deleted':'expired_deleted';
-      await env.DB.prepare("UPDATE staff_documents SET status=?,deleted_at=CURRENT_TIMESTAMP WHERE id=?").bind(status,doc.id).run();
-      await audit(env,null,'document.'+status,'document',doc.id,doc.status==='downloaded'?'24 hour retry window ended':doc.status==='superseded'?'Replacement uploaded':'30 day retention reached');
+      try{
+        await env.DOCUMENTS.delete(doc.object_key);
+        const status=doc.status==='superseded'?'superseded_deleted':doc.status==='downloaded'?'downloaded_deleted':'expired_deleted';
+        const result=await env.DB.prepare("UPDATE staff_documents SET status=?,deleted_at=CURRENT_TIMESTAMP WHERE id=? AND status=?").bind(status,doc.id,doc.status).run();
+        if(result.meta.changes)await audit(env,null,'document.'+status,'document',doc.id,doc.status==='downloaded'?'24 hour retry window ended':doc.status==='superseded'?'Replacement uploaded':'30 day retention reached');
+      }catch(error){console.error('Secure document cleanup failed for document',doc.id,String(error))}
     }));
   }catch(error){console.error('Secure document cleanup failed',String(error))}
 }
@@ -1124,9 +1154,14 @@ async function approve(env,actor,id){const user=await env.DB.prepare("SELECT * F
 async function declinePendingStaff(env,actor,id){const user=await env.DB.prepare("SELECT id,name,email FROM users WHERE id=? AND role='staff' AND status='pending'").bind(id).first();if(!user)return respond({error:'Pending staff member not found.'},404);await env.DB.batch([env.DB.prepare('DELETE FROM notification_log WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM users WHERE id=?').bind(id)]);await audit(env,actor,'staff.declined','registration',null,'');await email(env,null,'Your TroopCloud registration','Thank you for your interest in TroopCloud. We are unable to approve your registration at this time. If you believe this is an error, please contact the TroopCloud team.',user.email,user.name);return respond({ok:true});}
 // Subqueries replace the old multi-way joins, which multiplied rows and were slow on larger directories.
 async function staffDirectory(env){const result=await env.DB.prepare("SELECT u.id,u.name,u.surname,u.email,u.mobile,u.role,u.status,u.tier,u.region,u.has_transport,u.profile_completed,u.created_at,(SELECT COUNT(*) FROM shift_assignments a WHERE a.user_id=u.id AND a.status='confirmed') shifts,COALESCE((SELECT ROUND(AVG((r.attendance+r.readiness+r.service)/3.0),1) FROM supervisor_ratings r WHERE r.staff_user_id=u.id),'—') rating FROM users u WHERE u.role='staff' AND u.status IN ('active','disabled') ORDER BY u.status,u.name,u.surname").all();return respond({staff:result.results});}
-async function staffHistory(env,id){const [staff,shifts]=await Promise.all([env.DB.prepare("SELECT u.id,u.name,u.surname,u.email,u.mobile,u.status,u.tier,u.region,(SELECT COUNT(*) FROM audit_log l WHERE l.actor_user_id=u.id AND l.action='assignment.cancelled' AND l.detail='Late cancellation by staff') late_cancellations,(SELECT COUNT(*) FROM shift_assignments a WHERE a.user_id=u.id AND a.status='confirmed') shifts,COALESCE((SELECT ROUND(AVG((r.attendance+r.readiness+r.service)/3.0),1) FROM supervisor_ratings r WHERE r.staff_user_id=u.id),'—') rating FROM users u WHERE u.id=? AND u.role='staff'").bind(id).first(),env.DB.prepare("SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status event_status,r.title role_title,a.status assignment_status,t.status attendance_status FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id WHERE a.user_id=? AND a.status='confirmed' ORDER BY datetime(e.starts_at) DESC LIMIT 40").bind(id).all()]);if(!staff)return respond({error:'Staff member not found.'},404);return respond({staff,shifts:shifts.results});}
+async function staffHistory(env,user,id){const [staff,shifts]=await Promise.all([env.DB.prepare("SELECT u.id,u.name,u.surname,u.email,u.mobile,u.status,u.tier,u.region,(SELECT COUNT(*) FROM audit_log l WHERE l.actor_user_id=u.id AND l.action='assignment.cancelled' AND l.detail='Late cancellation by staff') late_cancellations,(SELECT COUNT(*) FROM shift_assignments a WHERE a.user_id=u.id AND a.status='confirmed') shifts,COALESCE((SELECT ROUND(AVG((r.attendance+r.readiness+r.service)/3.0),1) FROM supervisor_ratings r WHERE r.staff_user_id=u.id),'—') rating FROM users u WHERE u.id=? AND u.role='staff'").bind(id).first(),env.DB.prepare("SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status event_status,r.title role_title,a.status assignment_status,t.status attendance_status FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id WHERE a.user_id=? AND a.status='confirmed' ORDER BY datetime(e.starts_at) DESC LIMIT 40").bind(id).all()]);if(!staff)return respond({error:'Staff member not found.'},404);return respond({staff,shifts:shifts.results,canDeleteStaff:await hasOwnerAccess(env,user)});}
 async function staffStatus(request,env,actor,id){const body=await request.json(),status=body.status;if(!['active','disabled'].includes(status))return respond({error:'Choose a valid account status.'},400);const staff=await env.DB.prepare("SELECT id,email,name FROM users WHERE id=? AND role='staff' AND status IN ('active','disabled')").bind(id).first();if(!staff)return respond({error:'Staff member not found.'},404);if(status==='disabled'){await revokeUserEventChats(env,id,'Account disabled');await env.DB.batch([env.DB.prepare('UPDATE users SET status=? WHERE id=?').bind(status,id),env.DB.prepare("UPDATE shift_assignments SET status='cancelled',cancel_reason='Account deactivated',cancelled_at=CURRENT_TIMESTAMP,late_cancel=0 WHERE user_id=? AND status IN ('requested','confirmed') AND event_id IN (SELECT id FROM events WHERE datetime(starts_at)>datetime('now'))").bind(id),env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(id)])}else{await env.DB.prepare('UPDATE users SET status=? WHERE id=?').bind(status,id).run();await email(env,id,'Your TroopCloud access is active','Your account has been activated. You can now sign in, update your profile and availability, and request roles that match your tier.',staff.email)}await audit(env,actor,'staff.status_changed','user',id,status);return respond({ok:true});}
-async function deleteStaff(env,actor,id){const staff=await env.DB.prepare("SELECT id,name,surname,email,photo_key FROM users WHERE id=? AND role='staff'").bind(id).first();if(!staff)return respond({error:'Staff member not found.'},404);await revokeUserEventChats(env,id,'Account deleted');const [docs,chatImages]=await Promise.all([env.DB.prepare('SELECT object_key FROM staff_documents WHERE user_id=?').bind(id).all(),env.DB.prepare('SELECT image_key FROM event_messages WHERE user_id=? AND image_key IS NOT NULL').bind(id).all()]);const keys=[staff.photo_key,...docs.results.map(d=>d.object_key),...chatImages.results.map(m=>m.image_key)].filter(Boolean);if(env.DOCUMENTS)await Promise.all(keys.map(key=>env.DOCUMENTS.delete(key).catch(()=>{})));const incidentDeletes=await incidentTablesReady(env)?[
+async function deleteStaff(request,env,actor,id){
+  if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required to permanently delete a staff account.'},403);
+  const body=await request.json().catch(()=>({}));
+  const verified=await verifyMfaAction(request,env,actor,body.mfaCode,'staff.delete');
+  if(verified)return verified;
+  const staff=await env.DB.prepare("SELECT id,name,surname,email,photo_key FROM users WHERE id=? AND role='staff'").bind(id).first();if(!staff)return respond({error:'Staff member not found.'},404);await revokeUserEventChats(env,id,'Account deleted');const [docs,chatImages]=await Promise.all([env.DB.prepare('SELECT object_key FROM staff_documents WHERE user_id=?').bind(id).all(),env.DB.prepare('SELECT image_key FROM event_messages WHERE user_id=? AND image_key IS NOT NULL').bind(id).all()]);const keys=[staff.photo_key,...docs.results.map(d=>d.object_key),...chatImages.results.map(m=>m.image_key)].filter(Boolean);if(env.DOCUMENTS)await Promise.all(keys.map(key=>env.DOCUMENTS.delete(key).catch(()=>{})));const incidentDeletes=await incidentTablesReady(env)?[
   env.DB.prepare('DELETE FROM incidents WHERE reported_by=? RETURNING photo_key').bind(id)
 ]:[];
 const deleted=await env.DB.batch([...incidentDeletes,env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM push_preferences WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM notification_log WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM staff_documents WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM staff_availability WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM attendance WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM assignment_waitlist WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM supervisor_ratings WHERE staff_user_id=?').bind(id),env.DB.prepare('DELETE FROM supervisor_feedback WHERE from_user_id=?').bind(id),env.DB.prepare('DELETE FROM peer_feedback WHERE from_user_id=? OR to_user_id=?').bind(id,id),env.DB.prepare('DELETE FROM event_message_reactions WHERE user_id=? OR message_id IN (SELECT id FROM event_messages WHERE user_id=?)').bind(id,id),env.DB.prepare('DELETE FROM event_chat_presence WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM event_messages WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM event_reminders WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM shift_assignments WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM password_resets WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM owner_access WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM finance_document_access WHERE user_id=?').bind(id),env.DB.prepare('UPDATE audit_log SET actor_user_id=NULL WHERE actor_user_id=?').bind(id),env.DB.prepare("UPDATE audit_log SET target_id=NULL,detail='' WHERE target_type='user' AND target_id=?").bind(id),env.DB.prepare('DELETE FROM users WHERE id=?').bind(id)]);
@@ -1151,7 +1186,7 @@ async function auditTrail(env,url){
 }
 async function roster(env,eventId){
   
-  const event=await env.DB.prepare('SELECT e.id,e.title,e.venue,e.city,e.starts_at,e.status,e.supervisor_id,s.name supervisor_name,s.surname supervisor_surname FROM events e LEFT JOIN users s ON s.id=e.supervisor_id WHERE e.id=?').bind(eventId).first();
+  const event=await env.DB.prepare('SELECT e.id,e.title,e.venue,e.city,e.starts_at,e.status,e.supervisor_id,e.checkin_lat,e.checkin_lng,e.checkin_radius_m,s.name supervisor_name,s.surname supervisor_surname FROM events e LEFT JOIN users s ON s.id=e.supervisor_id WHERE e.id=?').bind(eventId).first();
   if(!event)return respond({error:'Event not found.'},404);
   const weekday=eventWeekday(event.starts_at),hasEndsAt=await eventsHaveEndsAt(env),targetEnd=eventEndSql('target_event',hasEndsAt),suggestionEnd=eventEndSql('overlap_event',hasEndsAt);
   const [crew,suggestions,supervisors]=await Promise.all([
@@ -1159,7 +1194,9 @@ async function roster(env,eventId){
     env.DB.prepare("SELECT u.id,u.name,u.surname,u.mobile,u.tier,u.region,r.id role_id,r.title role_title,CASE WHEN COALESCE(availability.available,1)=1 THEN 1 ELSE 0 END available,CASE WHEN trim(COALESCE(u.region,''))<>'' AND lower(trim(u.region))=lower(trim(COALESCE(target_event.city,''))) THEN 1 ELSE 0 END region_match,CASE WHEN EXISTS (SELECT 1 FROM shift_assignments overlap_assignment JOIN events overlap_event ON overlap_event.id=overlap_assignment.event_id WHERE overlap_assignment.user_id=u.id AND overlap_assignment.status='confirmed' AND overlap_event.id<>target_event.id AND overlap_event.status IN ('open','closed') AND datetime(overlap_event.starts_at)<datetime("+targetEnd+") AND datetime("+suggestionEnd+")>datetime(target_event.starts_at)) THEN 1 ELSE 0 END overlap FROM event_roles r JOIN events target_event ON target_event.id=r.event_id JOIN users u ON u.role='staff' AND u.status='active' AND u.tier>=r.tier LEFT JOIN staff_availability availability ON availability.user_id=u.id AND availability.day_of_week=? LEFT JOIN shift_assignments a ON a.event_id=r.event_id AND a.user_id=u.id AND a.status IN ('requested','confirmed') WHERE r.event_id=? AND a.id IS NULL ORDER BY overlap ASC,available DESC,region_match DESC,u.tier DESC,u.name LIMIT 30").bind(weekday,eventId).all(),
     env.DB.prepare("SELECT id,name,surname FROM users WHERE role='supervisor' AND status='active' ORDER BY name,surname").all()
   ]);
-  return respond({event,crew:crew.results,suggestions:suggestions.results,supervisors:supervisors.results});
+  const {checkin_lat,checkin_lng,checkin_radius_m,...rosterEvent}=event;
+  return respond({event:{...rosterEvent,checkin_required:hasCheckinLocation({checkin_lat,checkin_lng,checkin_radius_m})},
+    crew:crew.results,suggestions:suggestions.results,supervisors:supervisors.results});
 }
 async function crewContacts(env,user,eventId){
   if(!await canManageEvent(env,user,eventId))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can view crew contacts.'},403);
@@ -1518,7 +1555,35 @@ function notificationLogBody(body,eventId,incidentId){
   if(Number.isSafeInteger(incidentId)&&incidentId>0)return JSON.stringify({incidentId,text});
   return Number.isSafeInteger(eventId)&&eventId>0?JSON.stringify({eventId,text}):text;
 }
-async function emailNow(env,userId,subject,body,to,preferredName='',action=null){const text=typeof body==='string'?body:body.text;const enabled=Boolean(to&&((env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL)||(env.RESEND_API_KEY&&env.RESEND_FROM)));const log=await env.DB.prepare("INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)").bind(userId,'email',redactNotificationLog(subject),notificationLogBody(text,body?.eventId,body?.incidentId),enabled?'sending':'queued').run();if(!enabled)return;const name=await emailRecipientName(env,userId,to,preferredName),textContent=emailPlainText(name,text,action),htmlContent=emailDesign(subject,text,name,action);if(env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL){const sent=await fetch('https://api.brevo.com/v3/smtp/email',{method:'POST',headers:{'api-key':env.BREVO_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({sender:{email:env.BREVO_FROM_EMAIL,name:env.BREVO_FROM_NAME||'TroopCloud'},to:[{email:to}],subject,textContent,htmlContent})});await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(sent.ok?'sent':'failed',log.meta.last_row_id).run();if(!sent.ok)console.error('Brevo rejected notification',await sent.text());return}const sent=await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:env.RESEND_FROM,to,subject,text:textContent,html:htmlContent})});await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(sent.ok?'sent':'failed',log.meta.last_row_id).run();if(!sent.ok)console.error('Resend rejected notification',await sent.text());}
+function emailReady(env){
+  return Boolean((env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL)||(env.RESEND_API_KEY&&env.RESEND_FROM));
+}
+async function emailNow(env,userId,subject,body,to,preferredName='',action=null,timeout=0){
+  const text=typeof body==='string'?body:body.text;
+  const enabled=Boolean(to&&emailReady(env));
+  const log=await env.DB.prepare("INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)")
+    .bind(userId,'email',redactNotificationLog(subject),notificationLogBody(text,body?.eventId,body?.incidentId),enabled?'sending':'queued').run();
+  if(!enabled)return false;
+  const name=await emailRecipientName(env,userId,to,preferredName);
+  const textContent=emailPlainText(name,text,action),htmlContent=emailDesign(subject,text,name,action);
+  const brevo=Boolean(env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL);
+  const url=brevo?'https://api.brevo.com/v3/smtp/email':'https://api.resend.com/emails';
+  const auth=brevo?{'api-key':env.BREVO_API_KEY}:{Authorization:'Bearer '+env.RESEND_API_KEY};
+  const payload=brevo
+    ? {sender:{email:env.BREVO_FROM_EMAIL,name:env.BREVO_FROM_NAME||'TroopCloud'},to:[{email:to}],subject,textContent,htmlContent}
+    : {from:env.RESEND_FROM,to,subject,text:textContent,html:htmlContent};
+  let accepted=false;
+  try{
+    const sent=await fetch(url,{method:'POST',headers:{...auth,'Content-Type':'application/json'},
+      body:JSON.stringify(payload),signal:timeout?AbortSignal.timeout(timeout):undefined});
+    accepted=sent.ok;
+    if(!accepted)console.error('Email provider rejected notification',sent.status);
+  }catch(error){console.error('Email delivery failed',String(error))}
+  try{
+    await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(accepted?'sent':'failed',log.meta.last_row_id).run();
+  }catch(error){console.error('Email delivery log update failed',String(error))}
+  return accepted;
+}
 function emailDesign(subject,body,name,action=null){const safe=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));const tone=/confirmed|approved|active|welcome/i.test(subject)?'✓':/cancelled|not selected/i.test(subject)?'!':'•',label=/shift|event|call time|reminder/i.test(subject)?'EVENT UPDATE':/tier|access|supervisor/i.test(subject)?'ACCOUNT UPDATE':'TROOPCLOUD',copy=safe(body).replace(/\n\n/g,'</p><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">').replace(/\n/g,'<br>'),button=action?.url?'<p style="margin:26px 0 0"><a href="'+safe(action.url)+'" style="display:inline-block;padding:14px 20px;border-radius:9px;background:#1766da;color:#fff;text-decoration:none;font-weight:700">'+safe(action.label||'Open TroopCloud')+'</a></p>':'';return '<!doctype html><html><body style="margin:0;padding:0;background:#f3f6fb;font-family:Arial,Helvetica,sans-serif;color:#102044"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f3f6fb"><tr><td align="center" style="padding:28px 12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border-radius:18px;overflow:hidden;box-shadow:0 8px 28px rgba(14,32,74,.10)"><tr><td style="padding:26px 34px;background:#071d49;color:#ffffff"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="font-size:25px;font-weight:700;letter-spacing:-.6px">troop<span style="color:#3c8cff">cloud</span></td><td align="right" style="font-size:11px;font-weight:700;letter-spacing:1.3px;color:#a9c9ff">'+label+'</td></tr></table></td></tr><tr><td style="padding:34px 34px 18px"><div style="width:34px;height:34px;line-height:34px;text-align:center;border-radius:50%;background:#e8f1ff;color:#1766da;font-size:20px;font-weight:700;margin-bottom:18px">'+tone+'</div><h1 style="margin:0 0 14px;font-size:25px;line-height:1.22;color:#102044;letter-spacing:-.5px">'+safe(subject)+'</h1><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">Hello, '+safe(name)+',</p><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">'+copy+'</p>'+button+'<p style="margin:24px 0 0;font-size:16px;line-height:1.65;color:#52627e">Kind regards,<br>The TroopCloud team</p></td></tr><tr><td style="padding:16px 34px 32px"><div style="height:1px;background:#e7ebf3;margin-bottom:18px"></div><p style="margin:0;font-size:12px;line-height:1.55;color:#7d899f">This is an automated TroopCloud notification. Sign in to your account for the latest staffing information.</p></td></tr><tr><td style="padding:16px 34px;background:#f8faff;font-size:12px;color:#7d899f">Better crews. Better events. &nbsp;·&nbsp; TroopCloud</td></tr></table></td></tr></table></body></html>'}
 function clean(u){return{id:Number(u.id),name:u.name,surname:u.surname,email:u.email,mobile:u.mobile,role:u.role,status:u.status,tier:Number(u.tier)}}
 function numberIn(path){const m=path.match(/\d+/);return m?Number(m[0]):0}

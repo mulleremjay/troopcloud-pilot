@@ -38,6 +38,7 @@ const notificationHistory=Array.from({length:55},(_,index)=>({
 notificationHistory[0].target={view:'event',eventId:1};
 notificationHistory[1].target={view:'roster',eventId:1};
 const unexpectedApi=[],notFound=[];
+const uploadedImages=[];
 const incidents=[];
 const supervisorIncidents=[];
 const incidentText=value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
@@ -99,6 +100,17 @@ const photo='<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rec
 const server=createServer(async(request,response)=>{
   const url=new URL(request.url||'/', 'http://localhost');
   if(url.pathname.startsWith('/api/')){
+    if(request.method==='POST'&&['/api/profile/photo','/api/supervisor/events/1/image','/api/supervisor/events/7/image'].includes(url.pathname)){
+      const chunks=[];
+      for await(const chunk of request)chunks.push(chunk);
+      const body=new Response(Buffer.concat(chunks),{headers:{'Content-Type':request.headers['content-type']}});
+      const image=(await body.formData()).get('image');
+      const png=Buffer.from(await image.arrayBuffer());
+      uploadedImages.push({path:url.pathname,type:image.type,width:png.readUInt32BE(16),height:png.readUInt32BE(20)});
+      return json(response,{ok:true});
+    }
+    if(request.method==='POST'&&url.pathname==='/api/supervisor/events')return json(response,{ok:true,id:7});
+    if(request.method==='POST'&&url.pathname==='/api/supervisor/events/1/update')return json(response,{ok:true});
     if(url.pathname==='/api/login'){
       const chunks=[];
       for await(const chunk of request)chunks.push(chunk);
@@ -315,6 +327,16 @@ async function assertEventCard(page,selector,eventId,title,minSize){
   assert.equal(await heading.textContent(),title);
   assert.ok(await heading.evaluate(node=>parseFloat(getComputedStyle(node).fontSize))>=19,selector+' has a larger title');
 }
+async function confirmImageCrop(page,input,title,file,{zoom=false}={}){
+  await input.setInputFiles(file);
+  const dialog=page.getByRole('dialog',{name:title,exact:true});
+  await dialog.getByRole('slider',{name:'Horizontal position'}).press('Home');
+  if(zoom)await dialog.getByRole('slider',{name:'Zoom',exact:true}).press('End');
+  const pixel=await dialog.locator('canvas').evaluate(canvas=>Array.from(canvas.getContext('2d').getImageData(180,180,1,1).data));
+  assert.deepEqual(pixel,[255,0,0,255]);
+  await dialog.getByRole('button',{name:'Use cropped image'}).click();
+  await dialog.waitFor({state:'hidden'});
+}
 try{
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage();
@@ -342,6 +364,18 @@ try{
   await page.locator('[data-view="home"]').click();
 
   await page.locator('#createEvent').click();
+  const testImageBase64=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=160;
+    canvas.height=80;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#f00';
+    ctx.fillRect(0,0,80,80);
+    ctx.fillStyle='#00f';
+    ctx.fillRect(80,0,80,80);
+    return canvas.toDataURL().split(',')[1];
+  });
+  const cropFile={name:'crop.png',mimeType:'image/png',buffer:Buffer.from(testImageBase64,'base64')};
   const roleTier=page.locator('#eventForm select[name="roleTier"]');
   await roleTier.waitFor();
   await page.locator('#eventForm [name="startsAt"]').fill('2027-01-15T18:00');
@@ -352,8 +386,37 @@ try{
     'Tier 3 · Box Office Trooper',
     'Tier 4 · Box Office Lead'
   ]);
-  await page.locator('#back').click();
+  const eventForm=page.locator('#eventForm'),newEventImage=eventForm.locator('input[name="image"]');
+  await newEventImage.setInputFiles(cropFile);
+  const cancelledCrop=page.getByRole('dialog',{name:'Crop event image',exact:true});
+  await cancelledCrop.waitFor();
+  const cropBounds=await cancelledCrop.locator('canvas').boundingBox();
+  await page.mouse.move(cropBounds.x+cropBounds.width*0.5,cropBounds.y+cropBounds.height*0.5);
+  await page.mouse.down();
+  await page.mouse.move(cropBounds.x+cropBounds.width*0.8,cropBounds.y+cropBounds.height*0.5);
+  await page.mouse.up();
+  assert.ok(Number(await cancelledCrop.getByRole('slider',{name:'Horizontal position'}).inputValue())<0.5);
+  await cancelledCrop.getByRole('button',{name:'Cancel',exact:true}).click();
+  await cancelledCrop.waitFor({state:'hidden'});
+  assert.equal(await eventForm.locator('.tc-cropped-image').isVisible(),false);
+  await confirmImageCrop(page,newEventImage,'Crop event image',cropFile);
+  await eventForm.getByRole('img',{name:'Selected event crop'}).waitFor();
+  assert.equal(uploadedImages.length,0);
+  await eventForm.locator('[name="title"]').fill('Crop smoke test');
+  await eventForm.locator('[name="city"]').fill('Cape Town');
+  await eventForm.locator('[name="venue"]').fill('Harbour Hall');
+  await eventForm.locator('[name="roleTitle"]').fill('Crew');
+  await eventForm.getByRole('button',{name:'Create event and roles'}).click();
   await page.locator('.event-list').waitFor();
+  assert.deepEqual(uploadedImages.at(-1),{path:'/api/supervisor/events/7/image',type:'image/png',width:80,height:80});
+
+  await page.locator('[data-event-details="1"]').click();
+  await page.getByRole('button',{name:'Edit event',exact:true}).click();
+  const editForm=page.locator('#editInfo');
+  await confirmImageCrop(page,editForm.locator('input[name="image"]'),'Crop event image',cropFile,{zoom:true});
+  await editForm.getByRole('button',{name:'Save event details'}).click();
+  await page.getByRole('button',{name:'Edit event',exact:true}).waitFor();
+  assert.deepEqual(uploadedImages.at(-1),{path:'/api/supervisor/events/1/image',type:'image/png',width:26,height:26});
 
   await page.setExtraHTTPHeaders({'x-smoke-viewer':'supervisor'});
   await page.locator('[data-view="shifts"]').click();
@@ -524,6 +587,9 @@ try{
   await page.evaluate(()=>Object.defineProperty(window,'Notification',{configurable:true,value:{permission:'denied'}}));
   await page.locator('#openProfile').click();
   await page.locator('.supervisor-profile-dashboard').waitFor();
+  await confirmImageCrop(page,page.locator('#changeProfilePhoto'),'Crop profile photo',cropFile);
+  await page.locator('#notice').filter({hasText:'Profile picture updated.'}).waitFor();
+  assert.deepEqual(uploadedImages.at(-1),{path:'/api/profile/photo',type:'image/png',width:80,height:80});
   const supervisorAlerts=page.locator('#notificationSettings');
   await supervisorAlerts.getByText('Blocked in browser settings',{exact:true}).waitFor();
   await supervisorAlerts.getByRole('button',{name:'Send me a test',exact:true}).waitFor();
@@ -697,6 +763,9 @@ try{
   await tierDialog.getByRole('button',{name:'Close',exact:true}).click();
   await staffPage.evaluate(()=>Object.defineProperty(window,'Notification',{configurable:true,value:{permission:'default'}}));
   await staffPage.getByRole('button',{name:'View profile',exact:true}).click();
+  await confirmImageCrop(staffPage,staffPage.locator('#changeProfilePhoto'),'Crop profile photo',cropFile,{zoom:true});
+  await staffPage.locator('#notice').filter({hasText:'Profile picture updated.'}).waitFor();
+  assert.deepEqual(uploadedImages.at(-1),{path:'/api/profile/photo',type:'image/png',width:26,height:26});
   const ratingCards=staffPage.locator('.profile-performance .stats-grid > div');
   const colours=()=>ratingCards.evaluateAll(cards=>cards.map(card=>({
     label:card.querySelector('small').textContent,

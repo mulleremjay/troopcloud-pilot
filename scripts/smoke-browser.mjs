@@ -325,8 +325,12 @@ try{
   await page.locator('.tc-my-shifts .tc-shift-card').first().waitFor();
 
   await page.locator('[data-view="home"]').click();
+  await page.evaluate(()=>Object.defineProperty(window,'Notification',{configurable:true,value:{permission:'denied'}}));
   await page.locator('#openProfile').click();
   await page.locator('.supervisor-profile-dashboard').waitFor();
+  const supervisorAlerts=page.locator('#notificationSettings');
+  await supervisorAlerts.getByText('Blocked in browser settings',{exact:true}).waitFor();
+  await supervisorAlerts.getByRole('button',{name:'Send me a test',exact:true}).waitFor();
   await page.getByRole('button',{name:'Manage bank confirmation',exact:true}).waitFor();
   assert.match(await page.locator('.supervisor-feedback-summary').textContent()||'',/Leadership rating/);
 
@@ -431,6 +435,7 @@ try{
   const tierDialog=staffPage.getByRole('dialog',{name:'Tier 4 · Box Office Lead'});
   await tierDialog.getByText(/Handles escalations and complex issues/).waitFor();
   await tierDialog.getByRole('button',{name:'Close',exact:true}).click();
+  await staffPage.evaluate(()=>Object.defineProperty(window,'Notification',{configurable:true,value:{permission:'default'}}));
   await staffPage.getByRole('button',{name:'View profile',exact:true}).click();
   const ratingCards=staffPage.locator('.profile-performance .stats-grid > div');
   const colours=()=>ratingCards.evaluateAll(cards=>cards.map(card=>({
@@ -452,6 +457,10 @@ try{
   assert.deepEqual(await colours(),darkRatings);
 
   await staffPage.getByRole('heading',{name:'Your tier: Tier 1 · Runner / Clearing Agent',exact:true}).waitFor();
+  const staffAlerts=staffPage.locator('#notificationSettings');
+  await staffAlerts.getByText('Off',{exact:true}).waitFor();
+  await staffAlerts.getByRole('button',{name:'Turn on',exact:true}).waitFor();
+  await staffAlerts.getByRole('button',{name:'Turn off',exact:true}).waitFor();
   const tierGuide=staffPage.locator('.form-section').filter({has:staffPage.getByRole('heading',{name:'How tiers work',exact:true})});
   assert.equal(await tierGuide.locator('li').count(),4);
   await tierGuide.getByText('Tier 4 · Box Office Lead',{exact:true}).waitFor();

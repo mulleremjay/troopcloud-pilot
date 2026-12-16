@@ -57,6 +57,75 @@ function eventLocalInput(value){
   if(!value||!Number.isFinite(date.getTime()))return '';
   return date.getFullYear()+'-'+pad(date.getMonth()+1)+'-'+pad(date.getDate())+'T'+pad(date.getHours())+':'+pad(date.getMinutes());
 }
+function eventImageField(label,help=''){
+  return '<div class="full"><label>'+label+'<input type="file" accept="image/jpeg,image/png,image/webp" name="image">'+
+    (help?'<span class="field-help">'+help+'</span>':'')+'</label>'+
+    '<div class="tc-cropped-image" hidden><img alt="Selected event crop"><button class="back" type="button">Clear image</button></div></div>';
+}
+
+function bindEventImageCrop(form){
+  const input=form.elements.image,selection=form.querySelector('.tc-cropped-image');
+  const preview=selection.querySelector('img');
+  let selected=null,previewUrl;
+  selection.querySelector('button').onclick=()=>{
+    if(form.dataset.submitting==='true')return;
+    selected=null;
+    preview.removeAttribute('src');
+    selection.hidden=true;
+    if(previewUrl)URL.revokeObjectURL(previewUrl);
+  };
+  input.onchange=async ()=>{
+    const file=input.files?.[0];
+    if(!file)return;
+    input.value='';
+    if(form.dataset.submitting==='true'||form.dataset.cropping==='true')return;
+    form.dataset.cropping='true';
+    try{
+      const crop=await cropUploadImage(file);
+      if(!crop||!form.isConnected)return;
+      selected=crop;
+      if(previewUrl)URL.revokeObjectURL(previewUrl);
+      const source=URL.createObjectURL(crop);
+      previewUrl=source;
+      preview.onload=preview.onerror=()=>URL.revokeObjectURL(source);
+      preview.src=source;
+      selection.hidden=false;
+    }catch(error){
+      if(form.isConnected)notice(error.message);
+    }finally{
+      delete form.dataset.cropping;
+    }
+  };
+  return ()=>selected;
+}
+
+function bindProfilePhotoCrop(closeMenu,tools){
+  const input=document.querySelector('#changeProfilePhoto');
+  let busy=false;
+  input.onchange=async ()=>{
+    const file=input.files?.[0];
+    if(!file)return;
+    input.value='';
+    if(busy)return;
+    busy=true;
+    closeMenu();
+    tools.focus({preventScroll:true});
+    try{
+      const image=await cropUploadImage(file,{profile:true});
+      if(!image||!input.isConnected)return;
+      await uploadCroppedImage('/api/profile/photo',image);
+      if(input.isConnected){
+        notice('Profile picture updated.');
+        await profileDashboard();
+      }
+    }catch(error){
+      if(input.isConnected)notice(error.message);
+    }finally{
+      busy=false;
+    }
+  };
+}
+
 function defaultEventEnd(form){
   const start=form.elements.startsAt,end=form.elements.endsAt;
   let automaticEnd='';
@@ -66,8 +135,37 @@ function defaultEventEnd(form){
     end.value=automaticEnd;
   });
 }
-function createEventForm(){shell('<button class="back" id="back">← Back to events</button><section class="form-page"><div class="form-head"><h1>Create an event</h1><p>Set up the crew plan, event location and staff brief in one place.</p></div><form class="form-section" id="eventForm"><div class="form-grid"><label>Event name<input required name="title" placeholder="e.g. Summer Concert"></label><label>City / area<input required name="city" placeholder="e.g. Cape Town"></label><label>Venue<input required name="venue"></label><label>Google Maps location or address<input name="mapLocation" placeholder="Paste a Google Maps link or address"></label><label>Event start<input required type="datetime-local" name="startsAt"></label><label>Event end<input required type="datetime-local" name="endsAt"></label><label>Staff call time<input type="datetime-local" name="callTime"></label><label class="full">Event brief<textarea name="notes" maxlength="2000" placeholder="Uniform, parking, briefing point or other key instructions."></textarea></label><label class="full">Event image (optional)<input type="file" accept="image/jpeg,image/png,image/webp" name="image"><span class="field-help">JPG, PNG or WebP, up to 5 MB. A default event icon is used when blank.</span></label><section class="full"><h3>On-site check-in <small>(optional)</small></h3><p class="field-help">Set the venue point before event day. Staff location is checked only when they tap Check in; TroopCloud does not track them continuously.</p><label class="check"><input type="checkbox" name="checkinEnabled"><span><b>Require location verification for self check-in</b></span></label><div class="form-grid"><label>Latitude<input inputmode="decimal" name="checkinLat" placeholder="-33.9249"></label><label>Longitude<input inputmode="decimal" name="checkinLng" placeholder="18.4241"></label><label>Allowed radius (metres)<input type="number" min="50" max="1000" value="150" name="checkinRadius"></label></div><button class="action outline" type="button" id="useCheckinLocation">Use this device’s current location</button><p class="field-help" id="checkinLocationStatus"></p></section></div><h2>Roles and staffing</h2><div id="roleRows">'+roleRow()+'</div><button type="button" class="action outline" id="addRole">+ Add another role</button><br><br><button class="action" type="submit" id="createEventSubmit">Create event and roles</button></form></section>');const rows=document.querySelector('#roleRows'),form=document.querySelector('#eventForm'),submit=document.querySelector('#createEventSubmit'),addRole=document.querySelector('#addRole'),requestKey=globalThis.crypto?.randomUUID?crypto.randomUUID():Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);document.querySelector('#back').onclick=home;document.querySelector('#useCheckinLocation').onclick=async()=>{const button=document.querySelector('#useCheckinLocation'),status=document.querySelector('#checkinLocationStatus');if(!navigator.geolocation){notice('Location services are not available in this browser. Enter the venue coordinates manually.');return}button.disabled=true;button.textContent='Finding location…';try{const position=await new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:true,maximumAge:0,timeout:12000}));form.checkinLat.value=position.coords.latitude.toFixed(6);form.checkinLng.value=position.coords.longitude.toFixed(6);form.checkinEnabled.checked=true;status.textContent='Venue point captured (GPS accuracy about '+Math.round(position.coords.accuracy)+' m).'}catch(error){notice(error.code===1?'Location permission was not granted. You can enter the venue coordinates manually.':'We could not get a precise location. Please try again at the venue or enter coordinates manually.')}finally{button.disabled=false;button.textContent='Use this device’s current location'}};addRole.onclick=()=>{rows.insertAdjacentHTML('beforeend',roleRow());bindRoleRemoval()};defaultEventEnd(form);function bindRoleRemoval(){document.querySelectorAll('.remove-role').forEach(b=>b.onclick=()=>rows.children.length>1?b.parentElement.remove():notice('An event needs at least one role.'))}bindRoleRemoval();form.onsubmit=async ev=>{ev.preventDefault();if(form.dataset.submitting==='true')return;const f=new FormData(form),roles=f.getAll('roleTitle').map((title,i)=>({title:title.trim(),tier:Number(f.getAll('roleTier')[i]),capacity:Number(f.getAll('roleCapacity')[i])})).filter(r=>r.title&&r.capacity>0),payload={title:f.get('title'),city:f.get('city'),venue:f.get('venue'),mapLocation:f.get('mapLocation'),startsAt:new Date(f.get('startsAt')).toISOString(),endsAt:new Date(f.get('endsAt')).toISOString(),callTime:f.get('callTime')?new Date(f.get('callTime')).toISOString():'',notes:f.get('notes'),roles,checkinLocation:{enabled:f.get('checkinEnabled')==='on',latitude:f.get('checkinLat'),longitude:f.get('checkinLng'),radiusM:f.get('checkinRadius')}},image=f.get('image');form.dataset.submitting='true';submit.disabled=true;addRole.disabled=true;document.querySelectorAll('.remove-role').forEach(button=>button.disabled=true);submit.classList.add('is-loading');submit.innerHTML='<span class="tc-button-spinner" aria-hidden="true"></span><span>Creating event…</span>';try{const response=await fetch('/api/supervisor/events',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey},body:JSON.stringify(payload)}),data=await response.json();if(!response.ok)throw new Error(data.error||'Could not create the event.');if(image?.size){const upload=new FormData();upload.set('image',image);const res=await fetch('/api/supervisor/events/'+data.id+'/image',{method:'POST',body:upload}),out=await res.json();if(!res.ok)throw new Error(out.error)}notice(data.duplicate?'This event was already created. Opening your events.':'Event created.');await load()}catch(error){form.dataset.submitting='';submit.disabled=false;addRole.disabled=false;document.querySelectorAll('.remove-role').forEach(button=>button.disabled=false);submit.classList.remove('is-loading');submit.textContent='Create event and roles';notice(error.message)}}}
-function editEventInfo(e){shell('<button class="back" id="back">← Back to event</button><section class="form-page"><div class="form-head"><h1>Edit event</h1></div><form class="form-section" id="editInfo"><div class="form-grid"><label>Event name<input required name="title" value="'+esc(e.title)+'"></label><label>City / area<input required name="city" value="'+esc(e.city||'')+'"></label><label>Venue<input required name="venue" value="'+esc(e.venue)+'"></label><label>Google Maps location or address<input name="mapLocation" value="'+esc(e.map_location||'')+'"></label><label>Event start<input required type="datetime-local" name="startsAt" value="'+eventLocalInput(e.starts_at)+'"></label><label>Event end<input required type="datetime-local" name="endsAt" value="'+eventLocalInput(e.ends_at)+'"></label><label>Staff call time<input type="datetime-local" name="callTime" value="'+eventLocalInput(e.call_time)+'"></label><label class="full">Event brief<textarea name="notes">'+esc(e.event_notes||'')+'</textarea></label><label class="full">Replace event image<input type="file" accept="image/jpeg,image/png,image/webp" name="image"></label></div><button class="action">Save event details</button></form></section>');document.querySelector('#back').onclick=()=>eventDetails(e.id);document.querySelector('#editInfo').onsubmit=async ev=>{ev.preventDefault();const f=new FormData(ev.target);try{await api('/api/supervisor/events/'+e.id+'/update','POST',{title:f.get('title'),city:f.get('city'),venue:f.get('venue'),mapLocation:f.get('mapLocation'),startsAt:new Date(f.get('startsAt')).toISOString(),endsAt:new Date(f.get('endsAt')).toISOString(),callTime:f.get('callTime')?new Date(f.get('callTime')).toISOString():'',notes:f.get('notes')});const image=f.get('image');if(image?.size){const up=new FormData();up.set('image',image);const res=await fetch('/api/supervisor/events/'+e.id+'/image',{method:'POST',body:up}),data=await res.json();if(!res.ok)throw new Error(data.error)}notice('Event details saved.');await load();eventDetails(e.id)}catch(x){notice(x.message)}}}
+function createEventForm(){shell('<button class="back" id="back">← Back to events</button><section class="form-page"><div class="form-head"><h1>Create an event</h1><p>Set up the crew plan, event location and staff brief in one place.</p></div><form class="form-section" id="eventForm"><div class="form-grid"><label>Event name<input required name="title" placeholder="e.g. Summer Concert"></label><label>City / area<input required name="city" placeholder="e.g. Cape Town"></label><label>Venue<input required name="venue"></label><label>Google Maps location or address<input name="mapLocation" placeholder="Paste a Google Maps link or address"></label><label>Event start<input required type="datetime-local" name="startsAt"></label><label>Event end<input required type="datetime-local" name="endsAt"></label><label>Staff call time<input type="datetime-local" name="callTime"></label><label class="full">Event brief<textarea name="notes" maxlength="2000" placeholder="Uniform, parking, briefing point or other key instructions."></textarea></label>'+eventImageField('Event image (optional)','JPG, PNG or WebP, up to 5 MB. A default event icon is used when blank.')+'<section class="full"><h3>On-site check-in <small>(optional)</small></h3><p class="field-help">Set the venue point before event day. Staff location is checked only when they tap Check in; TroopCloud does not track them continuously.</p><label class="check"><input type="checkbox" name="checkinEnabled"><span><b>Require location verification for self check-in</b></span></label><div class="form-grid"><label>Latitude<input inputmode="decimal" name="checkinLat" placeholder="-33.9249"></label><label>Longitude<input inputmode="decimal" name="checkinLng" placeholder="18.4241"></label><label>Allowed radius (metres)<input type="number" min="50" max="1000" value="150" name="checkinRadius"></label></div><button class="action outline" type="button" id="useCheckinLocation">Use this device’s current location</button><p class="field-help" id="checkinLocationStatus"></p></section></div><h2>Roles and staffing</h2><div id="roleRows">'+roleRow()+'</div><button type="button" class="action outline" id="addRole">+ Add another role</button><br><br><button class="action" type="submit" id="createEventSubmit">Create event and roles</button></form></section>');const rows=document.querySelector('#roleRows'),form=document.querySelector('#eventForm'),submit=document.querySelector('#createEventSubmit'),addRole=document.querySelector('#addRole'),requestKey=globalThis.crypto?.randomUUID?crypto.randomUUID():Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);const selectedImage=bindEventImageCrop(form);document.querySelector('#back').onclick=home;document.querySelector('#useCheckinLocation').onclick=async()=>{const button=document.querySelector('#useCheckinLocation'),status=document.querySelector('#checkinLocationStatus');if(!navigator.geolocation){notice('Location services are not available in this browser. Enter the venue coordinates manually.');return}button.disabled=true;button.textContent='Finding location…';try{const position=await new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:true,maximumAge:0,timeout:12000}));form.checkinLat.value=position.coords.latitude.toFixed(6);form.checkinLng.value=position.coords.longitude.toFixed(6);form.checkinEnabled.checked=true;status.textContent='Venue point captured (GPS accuracy about '+Math.round(position.coords.accuracy)+' m).'}catch(error){notice(error.code===1?'Location permission was not granted. You can enter the venue coordinates manually.':'We could not get a precise location. Please try again at the venue or enter coordinates manually.')}finally{button.disabled=false;button.textContent='Use this device’s current location'}};addRole.onclick=()=>{rows.insertAdjacentHTML('beforeend',roleRow());bindRoleRemoval()};defaultEventEnd(form);function bindRoleRemoval(){document.querySelectorAll('.remove-role').forEach(b=>b.onclick=()=>rows.children.length>1?b.parentElement.remove():notice('An event needs at least one role.'))}bindRoleRemoval();form.onsubmit=async ev=>{ev.preventDefault();if(form.dataset.submitting==='true'||form.dataset.cropping==='true')return;const f=new FormData(form),roles=f.getAll('roleTitle').map((title,i)=>({title:title.trim(),tier:Number(f.getAll('roleTier')[i]),capacity:Number(f.getAll('roleCapacity')[i])})).filter(r=>r.title&&r.capacity>0),payload={title:f.get('title'),city:f.get('city'),venue:f.get('venue'),mapLocation:f.get('mapLocation'),startsAt:new Date(f.get('startsAt')).toISOString(),endsAt:new Date(f.get('endsAt')).toISOString(),callTime:f.get('callTime')?new Date(f.get('callTime')).toISOString():'',notes:f.get('notes'),roles,checkinLocation:{enabled:f.get('checkinEnabled')==='on',latitude:f.get('checkinLat'),longitude:f.get('checkinLng'),radiusM:f.get('checkinRadius')}},image=selectedImage();form.dataset.submitting='true';form.elements.image.disabled=true;submit.disabled=true;addRole.disabled=true;document.querySelectorAll('.remove-role').forEach(button=>button.disabled=true);submit.classList.add('is-loading');submit.innerHTML='<span class="tc-button-spinner" aria-hidden="true"></span><span>Creating event…</span>';try{const response=await fetch('/api/supervisor/events',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey},body:JSON.stringify(payload)}),data=await response.json();if(!response.ok)throw new Error(data.error||'Could not create the event.');if(image)await uploadCroppedImage('/api/supervisor/events/'+data.id+'/image',image);notice(data.duplicate?'This event was already created. Opening your events.':'Event created.');await load()}catch(error){delete form.dataset.submitting;form.elements.image.disabled=false;submit.disabled=false;addRole.disabled=false;document.querySelectorAll('.remove-role').forEach(button=>button.disabled=false);submit.classList.remove('is-loading');submit.textContent='Create event and roles';notice(error.message)}}}
+function editEventInfo(e){shell('<button class="back" id="back">← Back to event</button><section class="form-page"><div class="form-head"><h1>Edit event</h1></div><form class="form-section" id="editInfo"><div class="form-grid"><label>Event name<input required name="title" value="'+esc(e.title)+'"></label><label>City / area<input required name="city" value="'+esc(e.city||'')+'"></label><label>Venue<input required name="venue" value="'+esc(e.venue)+'"></label><label>Google Maps location or address<input name="mapLocation" value="'+esc(e.map_location||'')+'"></label><label>Event start<input required type="datetime-local" name="startsAt" value="'+eventLocalInput(e.starts_at)+'"></label><label>Event end<input required type="datetime-local" name="endsAt" value="'+eventLocalInput(e.ends_at)+'"></label><label>Staff call time<input type="datetime-local" name="callTime" value="'+eventLocalInput(e.call_time)+'"></label><label class="full">Event brief<textarea name="notes">'+esc(e.event_notes||'')+'</textarea></label>'+eventImageField('Replace event image')+'</div><button class="action">Save event details</button></form></section>');
+  const form=document.querySelector('#editInfo'),selectedImage=bindEventImageCrop(form);
+  const submit=form.querySelector('button.action');
+  document.querySelector('#back').onclick=()=>eventDetails(e.id);
+  form.onsubmit=async ev=>{
+    ev.preventDefault();
+    if(form.dataset.submitting==='true'||form.dataset.cropping==='true')return;
+    const fields=new FormData(form),image=selectedImage();
+    form.dataset.submitting='true';
+    form.elements.image.disabled=true;
+    submit.disabled=true;
+    try{
+      await api('/api/supervisor/events/'+e.id+'/update','POST',{
+        title:fields.get('title'),city:fields.get('city'),venue:fields.get('venue'),mapLocation:fields.get('mapLocation'),
+        startsAt:new Date(fields.get('startsAt')).toISOString(),endsAt:new Date(fields.get('endsAt')).toISOString(),
+        callTime:fields.get('callTime')?new Date(fields.get('callTime')).toISOString():'',notes:fields.get('notes')
+      });
+      if(image)await uploadCroppedImage('/api/supervisor/events/'+e.id+'/image',image);
+      notice('Event details saved.');
+      await load();
+      eventDetails(e.id);
+    }catch(error){
+      notice(error.message);
+    }finally{
+      delete form.dataset.submitting;
+      form.elements.image.disabled=false;
+      submit.disabled=false;
+    }
+  };
+}
 async function troopcloudStaffProfileDashboard(){try{
   const d=await api('/api/profile'),p=d.profile,rating=d.rating||{},mood=ratingMood(rating),photoUrl='/api/profile/photo?x='+Date.now(),tier=Number(state.user.tier),tierInfo=TIER_INFO[tier];
   const stat=(value,label)=>'<div><b>'+((value)||'—')+'</b><small>'+label+'</small></div>';
@@ -82,7 +180,7 @@ async function troopcloudStaffProfileDashboard(){try{
   tools.onclick=event=>{event.stopPropagation();const open=menu.hidden;menu.hidden=!open;tools.setAttribute('aria-expanded',String(open))};
   setTimeout(()=>document.addEventListener('click',event=>{if(!menu.hidden&&!event.target.closest('.profile-photo-control'))closeMenu()},{once:false}),0);
   document.querySelector('#openProfilePhoto').onclick=()=>{const viewer=document.createElement('section');viewer.className='profile-photo-viewer';viewer.setAttribute('role','dialog');viewer.setAttribute('aria-modal','true');viewer.setAttribute('aria-label','Profile photo');viewer.innerHTML='<button type="button" class="profile-photo-viewer-close" aria-label="Close photo">×</button><img src="'+photoUrl+'" alt="Profile photo for '+esc(state.user.name)+'">';const close=()=>viewer.remove();viewer.querySelector('button').onclick=close;viewer.onclick=event=>{if(event.target===viewer)close()};document.body.append(viewer)};
-  document.querySelector('#changeProfilePhoto').onchange=async event=>{const file=event.target.files?.[0];if(!file)return;closeMenu();const form=new FormData();form.set('image',file);try{const res=await fetch('/api/profile/photo',{method:'POST',body:form}),out=await res.json();if(!res.ok)throw new Error(out.error||'Could not update profile photo.');notice('Profile picture updated.');profileDashboard()}catch(error){notice(error.message||'Could not update profile photo.')}};
+  bindProfilePhotoCrop(closeMenu,tools);
   document.querySelector('#removeProfilePhoto').onclick=async()=>{if(!await tcConfirm('Your initials will be shown instead.',{title:'Remove profile photo',confirmLabel:'Remove photo',danger:true}))return;closeMenu();try{const out=await api('/api/profile/photo','DELETE');if(!out.ok)throw new Error('Could not remove profile photo.');notice('Profile picture removed.');profileDashboard()}catch(error){notice(error.message||'Could not remove profile photo.')}};
 }catch(x){notice(x.message)}}
 setTimeout(()=>{if(state.user)home()},0);

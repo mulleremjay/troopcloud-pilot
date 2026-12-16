@@ -143,6 +143,112 @@ function tcDialog(options={}) {
 window.tcConfirm=(message,options={})=>tcDialog({...options,message});
 window.tcPrompt=(message,options={})=>tcDialog({...options,message,input:true});
 window.tcInfo=(title,message)=>tcDialog({title,message,confirmLabel:'Close',hideCancel:true});
+
+async function cropUploadImage(file,{profile=false}={}){
+  const extensions={'image/jpeg':'jpg','image/png':'png','image/webp':'webp'};
+  const maxMB=profile?3:5;
+  if(!Object.hasOwn(extensions,file.type)||file.size>maxMB*1024*1024){
+    throw new Error('Choose a JPG, PNG or WebP image up to '+maxMB+' MB.');
+  }
+  const source=URL.createObjectURL(file);
+  try{
+    const image=new Image();
+    image.src=source;
+    try{await image.decode()}catch{throw new Error('This image could not be opened. Choose another image.')}
+    return await showImageCrop(image,file,profile,extensions);
+  }finally{
+    URL.revokeObjectURL(source);
+  }
+}
+
+function showImageCrop(image,file,profile,extensions){
+  const title=profile?'Crop profile photo':'Crop event image';
+  const dialog=document.createElement('dialog');
+  dialog.className='tc-dialog tc-image-crop'+(profile?' tc-image-crop-profile':'');
+  dialog.setAttribute('aria-labelledby','imageCropTitle');
+  dialog.innerHTML='<h2 id="imageCropTitle">'+title+'</h2><p>Drag to position the image, or use the controls below.</p>'+
+    '<canvas width="360" height="360" role="img" aria-label="Crop preview"></canvas>'+
+    '<form><div class="tc-image-crop-controls">'+
+    '<label>Zoom<input name="zoom" type="range" min="1" max="3" step="0.01" value="1" autofocus></label>'+
+    '<label>Horizontal position<input name="horizontal" type="range" min="0" max="1" step="0.01" value="0.5"></label>'+
+    '<label>Vertical position<input name="vertical" type="range" min="0" max="1" step="0.01" value="0.5"></label></div>'+
+    '<p class="field-help" role="alert" hidden></p><div class="form-actions">'+
+    '<button class="action outline" type="button">Cancel</button><button class="action" type="submit">Use cropped image</button></div></form>';
+  const preview=dialog.querySelector('canvas'),form=dialog.querySelector('form');
+  const {zoom,horizontal,vertical}=form.elements;
+  const submit=form.querySelector('[type="submit"]'),error=form.querySelector('[role="alert"]');
+  const width=image.naturalWidth,height=image.naturalHeight;
+  const cropSize=()=>Math.min(width,height)/Number(zoom.value);
+  let cropped=null,drag=null;
+  function drawCrop(canvas){
+    const size=cropSize(),context=canvas.getContext('2d');
+    context.clearRect(0,0,canvas.width,canvas.height);
+    context.drawImage(image,(width-size)*Number(horizontal.value),(height-size)*Number(vertical.value),size,size,
+      0,0,canvas.width,canvas.height);
+  }
+  function updatePreview(){
+    const size=cropSize();
+    horizontal.disabled=width<=size;
+    vertical.disabled=height<=size;
+    drawCrop(preview);
+  }
+  updatePreview();
+  form.oninput=updatePreview;
+  preview.onpointerdown=event=>{
+    if(event.button!==0||drag)return;
+    drag={id:event.pointerId,x:event.clientX,y:event.clientY,horizontal:Number(horizontal.value),vertical:Number(vertical.value)};
+    preview.setPointerCapture(event.pointerId);
+  };
+  preview.onpointermove=event=>{
+    if(drag?.id!==event.pointerId)return;
+    const size=cropSize(),scale=size/preview.clientWidth;
+    if(width>size)horizontal.value=drag.horizontal-(event.clientX-drag.x)*scale/(width-size);
+    if(height>size)vertical.value=drag.vertical-(event.clientY-drag.y)*scale/(height-size);
+    updatePreview();
+  };
+  preview.onlostpointercapture=()=>{drag=null};
+  form.querySelector('[type="button"]').onclick=()=>dialog.close();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(submit.disabled)return;
+    submit.disabled=true;
+    error.hidden=true;
+    try{
+      const output=document.createElement('canvas');
+      output.width=output.height=Math.max(1,Math.min(profile?640:1000,Math.floor(cropSize())));
+      drawCrop(output);
+      const blob=await new Promise(resolve=>output.toBlob(resolve,file.type,0.9));
+      if(!dialog.open)return;
+      const extension=extensions[blob?.type];
+      if(!extension)throw new Error('Could not save the crop.');
+      cropped=new File([blob],file.name.replace(/\.[^.]+$/,'')+'.'+extension,{type:blob.type});
+      dialog.close();
+    }catch{
+      error.textContent='Could not save the crop. Try again or choose another image.';
+      error.hidden=false;
+    }finally{
+      submit.disabled=false;
+    }
+  };
+  return new Promise((resolve,reject)=>{
+    dialog.addEventListener('close',()=>{
+      dialog.remove();
+      resolve(cropped);
+    },{once:true});
+    document.body.append(dialog);
+    try{dialog.showModal()}catch(error){
+      dialog.remove();
+      reject(error);
+    }
+  });
+}
+
+function uploadCroppedImage(path,image){
+  const form=new FormData();
+  form.set('image',image);
+  return api(path,'POST',form);
+}
+
 document.querySelector('#notice').addEventListener('click',dismissNotice);
 const pause=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
 const isTransientApiError=error=>Boolean(error&&(Number(error.status)>=500||/failed to fetch|networkerror|network request failed|temporarily updating|timed out|could not be reached/i.test(String(error.message||error))));

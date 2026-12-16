@@ -1,1 +1,17 @@
-.role-builder{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:9px;align-items:end;padding:12px 0;border-top:1px solid #e7eeeb}.role-builder label{display:grid;gap:6px;font-size:12px;font-weight:750}.role-builder input,.role-builder select{border:1px solid #cbd8d4;border-radius:9px;padding:10px;font:inherit;background:#fff}.mood{display:inline-flex;align-items:center;gap:7px;padding:8px 11px;border-radius:999px;font-size:12px;font-weight:800;background:#edf7f3;color:#125b4b}.mood.warn{background:#fff3dc;color:#935e00}.mood.alert{background:#fdeae7;color:#af4034}.attention{border-left:4px solid #e3a30a}.event-admin{display:flex;justify-content:flex-end;margin:0 0 14px}@media(max-width:560px){.role-builder{grid-template-columns:1fr 1fr}.role-builder label:first-child{grid-column:1/-1}.role-builder .remove-role{grid-column:1/-1}}
+.role-builder{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(0,2.2fr) minmax(0,1fr) auto;gap:9px;align-items:end;padding:12px 0;border-top:1px solid #e7eeeb}
+.role-builder label{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:6px;font-size:12px;font-weight:750}
+.role-builder input,.role-builder select{width:100%;min-width:0;border:1px solid #cbd8d4;border-radius:9px;padding:10px;font:inherit;background:#fff}
+.mood{display:inline-flex;align-items:center;gap:7px;padding:8px 11px;border-radius:999px;font-size:12px;font-weight:800;background:#edf7f3;color:#125b4b}.mood.warn{background:#fff3dc;color:#935e00}.mood.alert{background:#fdeae7;color:#af4034}.attention{border-left:4px solid #e3a30a}.event-admin{display:flex;justify-content:flex-end;margin:0 0 14px}
+
+#eventForm .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+#eventForm .form-grid label{grid-template-columns:minmax(0,1fr)}
+#eventForm .check input{flex:0 0 18px;width:18px}
+
+@media(max-width:680px){
+  .role-builder{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+  .role-builder label:first-child,.role-builder .remove-role{grid-column:1/-1}
+}
+
+@media(max-width:440px){
+  .role-builder{grid-template-columns:minmax(0,1fr)}
+}

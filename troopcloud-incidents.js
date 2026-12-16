@@ -82,7 +82,8 @@ function reportIncident(eventId, eventTitle, back, backLabel) {
     '<label><input type="radio" name="priority" required value="'+value+'"><span>'+esc(choice)+'</span></label>').join('');
   const page = incidentPage('Report an issue',
     '<form class="form-section" id="incidentReport"><div class="form-grid">'+
-    '<label class="full">Category<select name="category" required><option value="">Choose a category</option>'+categories+'</select></label>'+
+    '<label class="full"><span id="incidentCategoryLabel">Category</span>'+
+    '<select name="category" aria-labelledby="incidentCategoryLabel" required><option value="">Choose a category</option>'+categories+'</select></label>'+
     '<div class="policy full" role="status" id="incidentSafety" hidden>If anyone is in danger, call 10111 (police) or 10177 (ambulance), or 112 from a mobile, first.</div>'+
     '<fieldset class="incident-priority full"><legend>Priority</legend>'+priorities+'</fieldset>'+
     '<label class="full">Short title<input type="text" name="title" required minlength="3" maxlength="120"></label>'+
@@ -90,7 +91,8 @@ function reportIncident(eventId, eventTitle, back, backLabel) {
     '<label class="full">Location<input type="text" name="location" required maxlength="120"></label>'+
     '<label class="full">Photo (optional)<input type="file" name="photo" accept="image/jpeg,image/png,image/webp">'+
     '<small class="field-help">JPG, PNG or WebP, up to 5 MB.</small></label>'+
-    '<label class="full">Event<select name="eventId"><option value="">Not event related</option></select></label>'+
+    '<label class="full"><span id="incidentEventLabel">Event</span>'+
+    '<select name="eventId" aria-labelledby="incidentEventLabel"><option value="">Not event related</option></select></label>'+
     '<p class="muted full" id="incidentEventError" role="status" hidden></p></div>'+
     '<div class="form-actions"><button class="action" type="submit">Submit report</button></div></form>',back,backLabel);
   const form = page.querySelector('form');

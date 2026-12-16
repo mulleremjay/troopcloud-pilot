@@ -525,7 +525,7 @@ async function changeTier(id,currentTier){
   if(tier===null)return;
   try{
     await api('/api/supervisor/users/'+id+'/tier','POST',{tier:Number(tier)});
-    notice('Tier Changed');
+    notice('Tier changed.');
     supervisor();
   }catch(error){notice(error.message)}
 }

@@ -192,7 +192,7 @@ try{
   await page.locator('#manageStaffTierForm select[name="tier"]').selectOption('4');
   await page.getByRole('button',{name:'Save tier',exact:true}).click();
   await page.locator('.manage-profile-metrics').getByText('Tier 4',{exact:true}).waitFor();
-  assert.equal(await page.locator('#notice').textContent(),'Tier Changed');
+  assert.equal(await page.locator('#notice').textContent(),'Tier changed.');
   await page.locator('[data-view="home"]').click();
 
   await page.locator('#createEvent').click();

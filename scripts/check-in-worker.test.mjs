@@ -18,9 +18,17 @@ function fixture(t, {
   db.exec(schema);
   db.prepare(`INSERT INTO users (id,name,surname,mobile,email,password_hash,password_salt,role,status,tier)
     VALUES (?,'Test','Crew','0000000000','crew@example.invalid','unused','unused','staff','active',?)`).run(userId,staffTier);
-  const hash = createHash('sha256').update(sessionToken).digest('base64');
-  db.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)')
-    .run(hash,userId,new Date(Date.now()+3600000).toISOString());
+  function addSession(id, token){
+    const hash=createHash('sha256').update(token).digest('base64');
+    db.prepare('INSERT INTO sessions (token,user_id,expires_at) VALUES (?,?,?)')
+      .run(hash,id,new Date(Date.now()+3600000).toISOString());
+    return token;
+  }
+  function addSupervisor(id){
+    db.prepare("INSERT INTO users (id,name,surname,mobile,email,password_hash,password_salt,role,status) VALUES (?,'Test','Supervisor','','supervisor-'||?||'@example.invalid','','','supervisor','active')").run(id,id);
+    return addSession(id,'supervisor-session-'+id);
+  }
+  addSession(userId,sessionToken);
   const now = new Date().toISOString();
   const startsAt = new Date(Date.now()+startsInMs).toISOString();
   db.prepare(`INSERT INTO events (id,title,venue,starts_at,call_time,checkin_lat,checkin_lng,checkin_radius_m)
@@ -30,21 +38,37 @@ function fixture(t, {
     db.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,100,?,'confirmed')").run(eventId,userId);
   }
 
-  const env = { DB: { prepare(sql) {
+  const env = { DB: {
+    async batch(statements){
+      db.exec('BEGIN');
+      try{
+        const results=[];
+        for(const statement of statements)results.push(await statement.run());
+        db.exec('COMMIT');
+        return results;
+      }catch(error){
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    prepare(sql) {
     const statement = db.prepare(sql);
     const bind=(...values)=>({
       first:async()=>statement.get(...values)??null,
       all:async()=>({results:statement.all(...values)}),
-      run:async()=>({meta:statement.run(...values)})
+      run:async()=>{
+        const result=statement.run(...values);
+        return {meta:{...result,last_row_id:result.lastInsertRowid}};
+      }
     });
     return {...bind(),bind};
   } } };
-  const request = (suffix = '', body) => worker.fetch(new Request('https://troopcloud.test'+(suffix.startsWith('/api/')?suffix:'/api/events/'+eventId+suffix), {
+  const request = (suffix = '', body, token = sessionToken) => worker.fetch(new Request('https://troopcloud.test'+(suffix.startsWith('/api/')?suffix:'/api/events/'+eventId+suffix), {
     method: body ? 'POST' : 'GET',
-    headers: { Cookie: 'tc_session='+sessionToken, 'Content-Type': 'application/json' },
+    headers: { Cookie: 'tc_session='+token, 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined
   }),env,{});
-  return { db, request };
+  return { db, request, addSupervisor };
 }
 
 test('confirmed staff can check in with no stored venue location', async t => {
@@ -148,4 +172,58 @@ test('notification links respect event access and handle legacy titles and renam
   db.prepare("UPDATE events SET status='closed' WHERE id=?").run(eventId);
   const after=await (await request('/api/notifications')).json();
   assert.deepEqual(after.notifications.map(item=>item.target.view),['shifts','documents','shifts','shifts','shifts','shifts']);
+});
+
+test('creating and editing events requires an end after the start', async t => {
+  const {db,request,addSupervisor}=fixture(t);
+  const supervisor=addSupervisor(2);
+  const startsAt=new Date(Date.now()+2*3600000).toISOString();
+  const endsAt=new Date(Date.parse(startsAt)+5*3600000).toISOString();
+  const input={title:'End time test',venue:'Venue',startsAt,roles:[{title:'Crew',tier:1,capacity:2}]};
+  const create='/api/supervisor/events',update=create+'/'+eventId+'/update';
+  for(const path of [create,update]){
+    const missing=await request(path,input,supervisor);
+    assert.equal(missing.status,400);
+    assert.match((await missing.json()).error,/valid event end/);
+    for(const invalid of [startsAt,new Date(Date.parse(startsAt)-60000).toISOString()]){
+      const response=await request(path,{...input,endsAt:invalid},supervisor);
+      assert.equal(response.status,400);
+      assert.match((await response.json()).error,/after the start/);
+    }
+  }
+  const created=await request(create,{...input,endsAt},supervisor);
+  assert.equal(created.status,201);
+  const {id}=await created.json();
+  assert.equal(db.prepare('SELECT ends_at FROM events WHERE id=?').get(id).ends_at,endsAt);
+  assert.equal((await request(update,{...input,endsAt},supervisor)).status,200);
+  assert.equal(db.prepare('SELECT ends_at FROM events WHERE id=?').get(eventId).ends_at,endsAt);
+});
+
+test('calendar, check-in and crew chat honour the stored end or the four-hour fallback', async t => {
+  const {db,request}=fixture(t);
+  const initial=(await (await request()).json()).event;
+  assert.equal(Date.parse(initial.ends_at),Date.parse(initial.starts_at)+4*3600000);
+  const at=hours=>new Date(Date.now()+hours*3600000).toISOString();
+  db.prepare('UPDATE events SET starts_at=?,call_time=?,ends_at=? WHERE id=?').run(at(-30),at(-30),at(-23),eventId);
+  const activeChat=await request('/messages');
+  assert.equal(activeChat.status,200);
+  assert.equal((await activeChat.json()).readOnly,false);
+  const end=at(-25);
+  db.prepare('UPDATE events SET ends_at=? WHERE id=?').run(end,eventId);
+  assert.equal((await (await request('/messages')).json()).readOnly,true);
+  const calendar=await (await request('/api/calendar')).json();
+  assert.equal(calendar.shifts[0].ends_at,end);
+  const checkIn=await request('/check-in',{});
+  assert.equal(checkIn.status,400);
+  assert.match((await checkIn.json()).error,/closes when the event ends/);
+});
+
+test('the request overlap check uses explicit ends instead of the four-hour fallback', async t => {
+  const {db,request}=fixture(t,{startsInMs:2*3600000});
+  const at=hours=>new Date(Date.now()+hours*3600000).toISOString();
+  db.prepare("INSERT INTO events (id,title,venue,starts_at,ends_at) VALUES (101,'Another event','Venue',?,?)").run(at(3),at(5));
+  db.prepare("INSERT INTO event_roles (id,event_id,title,tier,capacity) VALUES (101,101,'Crew',1,4)").run();
+  assert.equal((await request('/api/events/101/join',{roleId:101})).status,409);
+  db.prepare('UPDATE events SET ends_at=? WHERE id=?').run(at(2.5),eventId);
+  assert.equal((await request('/api/events/101/join',{roleId:101})).status,200);
 });

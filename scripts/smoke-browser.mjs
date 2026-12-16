@@ -381,8 +381,8 @@ try{
   await page.locator('#eventForm [name="startsAt"]').fill('2027-01-15T18:00');
   assert.equal(await page.locator('#eventForm [name="endsAt"]').inputValue(),'2027-01-15T22:00');
   assert.deepEqual(await roleTier.locator('option').allTextContents(),[
-    'Tier 1 · Runner / Clearing Agent',
-    'Tier 2 · Seasoned Runner / Clearing Agent',
+    'Tier 1 · Runner',
+    'Tier 2 · Clearing Agent',
     'Tier 3 · Box Office Trooper',
     'Tier 4 · Box Office Lead'
   ]);
@@ -747,9 +747,9 @@ try{
   }
   await staffPage.setViewportSize({width:430,height:932});
   await tierTwoButton.press('Enter');
-  const longTierDialog=staffPage.getByRole('dialog',{name:'Tier 2 · Seasoned Runner / Clearing Agent'});
-  await longTierDialog.getByText(/minimal direction/).waitFor();
-  const closeTierDialog=longTierDialog.getByRole('button',{name:'Close',exact:true});
+  const tierTwoDialog=staffPage.getByRole('dialog',{name:'Tier 2 · Clearing Agent'});
+  await tierTwoDialog.getByText(/minimal direction/).waitFor();
+  const closeTierDialog=tierTwoDialog.getByRole('button',{name:'Close',exact:true});
   await staffPage.keyboard.press('Tab');
   assert.equal(await closeTierDialog.evaluate(button=>button===document.activeElement),true);
   await staffPage.keyboard.press('Shift+Tab');
@@ -785,7 +785,7 @@ try{
   await darkMode.click();
   assert.deepEqual(await colours(),darkRatings);
 
-  await staffPage.getByRole('heading',{name:'Your tier: Tier 1 · Runner / Clearing Agent',exact:true}).waitFor();
+  await staffPage.getByRole('heading',{name:'Your tier: Tier 1 · Runner',exact:true}).waitFor();
   const staffAlerts=staffPage.locator('#notificationSettings');
   await staffAlerts.getByText('Off',{exact:true}).waitFor();
   await staffAlerts.getByRole('button',{name:'Turn on',exact:true}).waitFor();

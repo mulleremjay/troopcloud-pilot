@@ -1,11 +1,11 @@
 const TIER_INFO = {
   1: {
-    name: 'Runner / Clearing Agent',
+    name: 'Runner',
     summary: 'New to the crew, works with close support on site.',
     description: "Learning the ropes on the ground. Takes on clear runner and clearing tasks with a supervisor or senior crew member nearby. Doesn't set up equipment and isn't expected to work alone yet."
   },
   2: {
-    name: 'Seasoned Runner / Clearing Agent',
+    name: 'Clearing Agent',
     summary: 'Experienced on the ground, needs little supervision.',
     description: "An experienced runner and clearing agent who knows how events flow and gets on with the job with minimal direction. Reliable, confident with guests and quick to help wherever needed. May support the box office under supervision, but doesn't set up or configure box office systems."
   },

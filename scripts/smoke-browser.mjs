@@ -145,6 +145,7 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/events/1/messages')return json(response,{
       messages:[],presence:[{user_id:staffUser.id,name:staffUser.name,surname:staffUser.surname,status:'available'}],readOnly:true
     });
+    if(url.pathname==='/api/events/1/chat/live')return json(response,{error:'WebSocket upgrade required.'},426);
     if(url.pathname==='/api/notifications'){
       const all=url.searchParams.get('mode')==='all',before=Number(url.searchParams.get('before'));
       const limit=all?50:20;
@@ -600,7 +601,6 @@ try{
     json:{events:events.map(event=>event.id===1?{...event,myStatus:'confirmed'}:event)}
   }));
   await staffPage.locator('#refreshLive').click();
-  await staffPage.routeWebSocket('**/api/events/1/chat/live',()=>{});
   await staffPage.getByRole('button',{name:'Chat with peers for Open board event'}).click();
   const chatReport=staffPage.locator('.chat-header').getByRole('button',{name:'Report an issue'});
   for(const width of [430,320]){

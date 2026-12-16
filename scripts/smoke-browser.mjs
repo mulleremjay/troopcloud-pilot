@@ -24,7 +24,8 @@ const shifts=[
 ];
 const profile={id:91,name:'Sam',surname:'Supervisor',profile_completed:true,region:'Cape Town'};
 const staffUser={id:92,name:'Test',surname:'Crew',role:'staff',tier:1};
-const managedStaff={...staffUser,status:'active',email:'staff@example.invalid',mobile:'082 111-2233',region:'Cape Town'};
+const managedStaff={...staffUser,status:'active',email:'staff@example.invalid',mobile:'082 111-2233',region:'Cape Town',has_push:1};
+const quietStaff={...managedStaff,id:95,name:'Noah',surname:'Crew',email:'noah@example.invalid',has_push:0};
 const now=new Date().toISOString();
 const eventEnd=new Date(Date.parse(now)+5*3600000).toISOString();
 const supervisorTodayShift={id:1,hasImage:true,starts_at:now,ends_at:eventEnd,assignment_status:'confirmed',is_supervisor:1};
@@ -39,6 +40,7 @@ notificationHistory[0].target={view:'event',eventId:1};
 notificationHistory[1].target={view:'roster',eventId:1};
 const unexpectedApi=[],notFound=[];
 const uploadedImages=[];
+const staffAnnouncements=[];
 const incidents=[];
 const supervisorIncidents=[];
 const incidentText=value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
@@ -240,7 +242,15 @@ const server=createServer(async(request,response)=>{
       return json(response,{notifications,nextBefore:all&&matching.length>limit?notifications.at(-1).id:null});
     }
     if(url.pathname==='/api/supervisor/pending')return json(response,{users:[]});
-    if(url.pathname==='/api/supervisor/staff')return json(response,{staff:[managedStaff]});
+    if(url.pathname==='/api/supervisor/staff')return json(response,{staff:[managedStaff,quietStaff]});
+    if(url.pathname==='/api/supervisor/operations')return json(response,{pending:0,gaps:[],noShows:0});
+    if(url.pathname==='/api/supervisor/reports')return json(response,{staff:[],events:[]});
+    if(url.pathname==='/api/supervisor/audit')return json(response,{entries:[],hasMore:false});
+    if(url.pathname==='/api/supervisor/documents')return json(response,{configured:true,documents:[]});
+    if(url.pathname==='/api/supervisor/staff-announcements'&&request.method==='POST'){
+      staffAnnouncements.push(JSON.parse(await readRequest(request)));
+      return json(response,{ok:true,queued:3},202);
+    }
     if(url.pathname==='/api/supervisor/users/92/history')return json(response,{staff:managedStaff,shifts:[]});
     if(url.pathname==='/api/supervisor/accounts')return json(response,{ownerId:user.id,isOwner:true,canManage:true,staff:[],supervisors:[
       {...user,mobile:'082 123-4567'},{id:93,name:'Alex',surname:'Admin',role:'supervisor',status:'active',email:'alex@example.invalid',mobile:'+27 82 234-5678'}
@@ -352,6 +362,11 @@ try{
   await page.locator('[data-view="supervisor"]').click();
   await assertEventCard(page,'.manage-event-card',1,events[0].title,96);
   await page.locator('#manageStaffDirectory summary').click();
+  const subscribedStaff=page.getByRole('button',{name:'Open Test Crew staff profile',exact:true});
+  await subscribedStaff.locator('[aria-label="Push alerts enabled"]').waitFor();
+  const unsubscribedStaff=page.getByRole('button',{name:'Open Noah Crew staff profile',exact:true});
+  await unsubscribedStaff.waitFor();
+  assert.equal(await unsubscribedStaff.locator('[aria-label="Push alerts enabled"]').count(),0);
   await page.getByRole('button',{name:'Open Test Crew staff profile',exact:true}).click();
   const staffContact=page.locator('.manage-profile-head');
   assert.equal(await staffContact.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:+27821112233');
@@ -985,6 +1000,22 @@ try{
   await supervisorPage.addInitScript(()=>Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:()=>Promise.resolve({})}}));
   supervisorPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
   await supervisorPage.goto(origin+'/index.html');
+  await supervisorPage.getByRole('button',{name:'Operations centre',exact:true}).click();
+  const announcement=supervisorPage.locator('#staffAnnouncement');
+  await announcement.getByLabel('Title',{exact:true}).fill('Staff briefing');
+  await announcement.getByLabel('Message',{exact:true}).fill('Training starts at 9.');
+  await announcement.getByRole('checkbox',{name:'Email a copy to all active staff'}).check();
+  const send=announcement.getByRole('button',{name:'Send announcement',exact:true});
+  const confirmation=supervisorPage.getByRole('dialog',{name:'Send staff announcement',exact:true});
+  await send.click();
+  await confirmation.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.equal(staffAnnouncements.length,0);
+  await send.click();
+  await confirmation.getByRole('button',{name:'Send announcement',exact:true}).click();
+  await announcement.getByText('Announcement queued.',{exact:true}).waitFor();
+  assert.deepEqual(staffAnnouncements.map(({title,message,email})=>({title,message,email})),
+    [{title:'Staff briefing',message:'Training starts at 9.',email:true}]);
+  await supervisorPage.getByRole('button',{name:/Back to events/}).click();
   const openQueue=supervisorPage.getByRole('button',{name:'Incidents (3 open · 2 critical)',exact:true});
   await openQueue.locator('..').getByRole('button',{name:'Operations centre',exact:true}).waitFor();
   await supervisorPage.locator('[data-view="supervisor"]').click();

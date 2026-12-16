@@ -46,7 +46,7 @@ const salt=Buffer.alloc(16,1),loginUser={
   ...user,email:testEmail,password_salt:salt.toString('base64'),
   password_hash:pbkdf2Sync(testPassword,salt,100000,32,'sha256').toString('base64')
 };
-let rateLimitsCleared=false,sessionsCreated=0;
+let rateLimitsCleared=false,sessionsCreated=0,loginSession;
 const tokenAttempts=[];
 const loginEnv={
   TURNSTILE_SITE_KEY:' test-site-key ',TURNSTILE_SECRET_KEY:' test-secret-key ',
@@ -60,11 +60,18 @@ const loginEnv={
     },
     async first(){
       if(sql.startsWith('SELECT * FROM users')&&params[0]===testEmail)return loginUser;
+      if(sql.startsWith('SELECT u.* FROM sessions')){
+        return loginSession?.token===params[0]&&Date.parse(loginSession.expires)>Date.now()?loginUser:null;
+      }
       throw new Error('Unexpected test user query: '+sql);
     },
     async run(){
       if(sql.startsWith('DELETE FROM rate_limits')){rateLimitsCleared=true;return;}
-      if(sql.startsWith('INSERT INTO sessions')){sessionsCreated++;return;}
+      if(sql.startsWith('INSERT INTO sessions')){
+        sessionsCreated++;
+        loginSession={token:params[0],expires:params[2]};
+        return;
+      }
       throw new Error('Unexpected test write: '+sql);
     }
   };}};}}
@@ -96,6 +103,14 @@ const server=createServer(async(request,response)=>{
       for await(const chunk of request)chunks.push(chunk);
       const result=await worker.fetch(new Request('http://127.0.0.1/api/login',{
         method:'POST',body:Buffer.concat(chunks)
+      }),loginEnv,{});
+      const sessionCookie=result.headers.get('set-cookie');
+      if(sessionCookie)response.setHeader('Set-Cookie',sessionCookie);
+      return json(response,await result.json(),result.status);
+    }
+    if(url.pathname==='/api/me'&&request.headers['x-test-session']==='1'){
+      const result=await worker.fetch(new Request('http://127.0.0.1/api/me',{
+        headers:{cookie:request.headers.cookie||''}
       }),loginEnv,{});
       return json(response,await result.json(),result.status);
     }
@@ -540,9 +555,8 @@ try{
   await notificationList.locator('[data-notification-id="54"]').click();
   await page.getByRole('heading',{name:events[0].title+' roster',exact:true}).waitFor();
 
-  const signIn=await browser.newPage();
+  const signIn=await browser.newPage({extraHTTPHeaders:{'x-test-session':'1'}});
   signIn.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
-  await signIn.route('**/api/me',route=>route.fulfill({status:401,json:{error:'Please sign in.'}}));
   await signIn.addInitScript(()=>{
     let sequence=0,updateToken;
     window.turnstile={
@@ -583,6 +597,25 @@ try{
   assert.deepEqual(tokenAttempts,['challenge-1','challenge-2','challenge-3']);
   assert.equal(sessionsCreated,1);
   assert.equal(rateLimitsCleared,true);
+  const sessionCookie=(await signIn.context().cookies(origin)).find(cookie=>cookie.name==='tc_session');
+  assert.ok(sessionCookie?.httpOnly&&sessionCookie.secure&&sessionCookie.expires>Date.now()/1000);
+  await signIn.reload();
+  await signIn.locator('.event-list').waitFor();
+
+  const sessionUnavailable=route=>route.fulfill({status:503,json:{error:'Temporarily unavailable.'}});
+  await signIn.route('**/api/me',sessionUnavailable);
+  await signIn.reload();
+  await signIn.getByRole('heading',{name:'Could not check your sign-in'}).waitFor();
+  assert.equal(await signIn.locator('#loginForm').count(),0);
+  await signIn.unroute('**/api/me',sessionUnavailable);
+  await signIn.getByRole('button',{name:'Try again',exact:true}).click();
+  await signIn.locator('.event-list').waitFor();
+  assert.equal(sessionsCreated,1);
+
+  await signIn.context().clearCookies({name:'tc_session'});
+  await signIn.reload();
+  await signIn.locator('#loginForm').waitFor();
+  assert.equal(await signIn.evaluate(()=>localStorage.getItem('troopcloud_offline_shift_brief')),null);
 
   const staffPage=await browser.newPage({viewport:{width:430,height:932},isMobile:true,hasTouch:true});
   staffPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});

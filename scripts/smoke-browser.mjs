@@ -597,7 +597,8 @@ try{
   assert.deepEqual(tokenAttempts,['challenge-1','challenge-2','challenge-3']);
   assert.equal(sessionsCreated,1);
   assert.equal(rateLimitsCleared,true);
-  const sessionCookie=(await signIn.context().cookies(origin)).find(cookie=>cookie.name==='tc_session');
+  // Playwright's URL filter excludes secure cookies for the HTTP loopback URL.
+  const sessionCookie=(await signIn.context().cookies()).find(cookie=>cookie.name==='tc_session');
   assert.ok(sessionCookie?.httpOnly&&sessionCookie.secure&&sessionCookie.expires>Date.now()/1000);
   await signIn.reload();
   await signIn.locator('.event-list').waitFor();

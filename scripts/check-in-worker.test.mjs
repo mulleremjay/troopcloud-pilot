@@ -136,6 +136,79 @@ test('confirmed staff can check in with no stored venue location', async t => {
   assert.ok(db.prepare('SELECT checked_in_at FROM attendance WHERE event_id=? AND user_id=?').get(eventId,userId)?.checked_in_at);
 });
 
+test('supervisors can announce to active staff by push and optional email',async t=>{
+  const {db,env,request,addSupervisor}=fixture(t,{pushConfigured:true});
+  const supervisor=addSupervisor(5);
+  const addStaff=db.prepare("INSERT INTO users (id,name,surname,mobile,email,password_hash,password_salt,status) VALUES (?,'Other','Crew','',?,'unused','unused',?)");
+  addStaff.run(2,'email-only@example.invalid','active');
+  addStaff.run(3,'disabled@example.invalid','disabled');
+  addStaff.run(4,'pending@example.invalid','pending');
+  const subscribe=db.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth) VALUES (?,?,'test','test')");
+  for(const id of [1,3,4,5])subscribe.run(id,'https://push.example.invalid/'+id);
+  const pushes=[],emails=[];
+  t.mock.method(webpush,'setVapidDetails',()=>{});
+  t.mock.method(webpush,'sendNotification',async ({endpoint},payload)=>{
+    pushes.push([endpoint,JSON.parse(payload)]);
+    return {statusCode:201};
+  });
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    assert.equal(url,'https://api.brevo.com/v3/smtp/email');
+    emails.push(JSON.parse(options.body));
+    return new Response(null,{status:202});
+  });
+  const path='/api/supervisor/staff-announcements';
+  const draft={title:'Staff update',message:'Training starts at 9.',requestKey:'announcement-test-one',email:false};
+  assert.equal((await request(path,draft)).status,403);
+  assert.equal((await request(path,{...draft,message:' '},supervisor)).status,400);
+  assert.equal((await request(path,{...draft,email:true},supervisor)).status,503);
+  assert.equal(pushes.length,0);
+  const onlyPush=await request(path,draft,supervisor);
+  assert.equal(onlyPush.status,202);
+  assert.equal((await onlyPush.json()).queued,1);
+  const retry=await request(path,draft,supervisor);
+  assert.equal((await retry.json()).duplicate,true);
+  assert.equal(emails.length,0);
+  env.BREVO_API_KEY='test';
+  env.BREVO_FROM_EMAIL='alerts@example.invalid';
+  const withEmail=await request(path,{...draft,requestKey:'announcement-test-two',email:true},supervisor);
+  assert.equal(withEmail.status,202);
+  assert.equal((await withEmail.json()).queued,3);
+  assert.deepEqual(pushes.map(([endpoint,payload])=>[endpoint,payload.title,payload.body]),[
+    ['https://push.example.invalid/1','Staff announcement: Staff update','Training starts at 9.'],
+    ['https://push.example.invalid/1','Staff announcement: Staff update','Training starts at 9.']
+  ]);
+  assert.deepEqual(emails.map(email=>email.to[0].email).sort(),['crew@example.invalid','email-only@example.invalid']);
+  assert.ok(emails.every(email=>email.textContent.includes('Training starts at 9.')));
+  const rows=db.prepare('SELECT user_id,channel,status FROM notification_log ORDER BY user_id,channel').all();
+  assert.deepEqual(rows.map(row=>[row.user_id,row.channel,row.status]),
+    [[1,'email','sent'],[1,'push','sent'],[1,'push','sent'],[2,'email','sent']]);
+  const directory=await (await request('/api/supervisor/staff',undefined,supervisor)).json();
+  assert.deepEqual(directory.staff.map(member=>[member.id,member.has_push]).sort(),[[1,1],[2,0],[3,0]]);
+});
+
+test('scheduled work resumes queued announcements and skips inactive staff',async t=>{
+  const {db,env}=fixture(t,{pushConfigured:true});
+  let sends=0;
+  t.mock.method(webpush,'setVapidDetails',()=>{});
+  t.mock.method(webpush,'sendNotification',async ()=>{sends++;return {statusCode:201};});
+  db.exec(`
+    INSERT INTO users (id,name,surname,mobile,email,password_hash,password_salt,status)
+      VALUES (2,'Disabled','Crew','','disabled@example.invalid','unused','unused','disabled');
+    INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth) VALUES
+      (1,'https://push.example.invalid/1','test','test'),(2,'https://push.example.invalid/2','test','test');
+    INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES
+      (1,'push','Staff announcement: queued','One','staff_queued'),
+      (1,'push','Staff announcement: interrupted','Two','staff_sending:'||(unixepoch()-121)),
+      (2,'push','Staff announcement: disabled','Three','staff_queued');
+  `);
+  const jobs=[];
+  await worker.scheduled({cron:'*/5 * * * *'},env,{waitUntil:promise=>jobs.push(promise)});
+  await Promise.all(jobs);
+  assert.equal(sends,2);
+  assert.deepEqual(db.prepare('SELECT status FROM notification_log ORDER BY id').all().map(row=>row.status),
+    ['sent','sent','cancelled']);
+});
+
 test('confirmed staff are refused outside the configured check-in radius', async t => {
   const { db, request } = fixture(t,{latitude:0,longitude:0,radius:100});
   const detail = await request();

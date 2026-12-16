@@ -50,7 +50,7 @@ export default {
   },
   async scheduled(controller,env,ctx) {
     if(controller.cron==='*/5 * * * *'){
-      ctx.waitUntil(Promise.all([expireChatBreaks(env),sendScheduledEventReminders(env),escalateIncidents(env,incidentServices),expireSecureDocuments(env)]));
+      ctx.waitUntil(Promise.all([expireChatBreaks(env),sendScheduledEventReminders(env),escalateIncidents(env,incidentServices),expireSecureDocuments(env),deliverStaffAnnouncements(env)]));
       return;
     }
     if(controller.cron==='0 2 * * *'){
@@ -128,6 +128,9 @@ async function api(request, env, url, ctx) {
   if (method === 'GET' && /\/api\/events\/\d+\/crew$/.test(path)) return crew(env, user, eventId);
   if (method === 'POST' && /\/api\/events\/\d+\/peer-feedback$/.test(path)) return peer(request, env, user, eventId);
   if (method === 'POST' && /\/api\/events\/\d+\/supervisor-feedback$/.test(path)) return supervisorFeedback(request,env,user,eventId);
+  if (method === 'POST' && path === '/api/supervisor/staff-announcements') {
+    return user.role === 'supervisor' ? queueStaffAnnouncement(request,env,user) : respond({error:'Supervisor access is required.'},403);
+  }
   if (method === 'GET' && /^\/api\/supervisor\/events\/\d+\/attendance\.csv$/.test(path)) return attendanceCsv(env,user,eventId);
   if (user.role === 'supervisor') {
     const eventManagementRoute=/^\/api\/supervisor\/events\/\d+(?:\/(?:roster|crew-contacts|supervisor|update|roles|assign|checkin-location|image|remind|status|complete|ratings|attendance|chat-mute))?$/.test(path);
@@ -474,12 +477,75 @@ async function pushMany(env,userIds,title,body,url='/',options={}){
     accepted=results.filter(result=>result.status==='sent').length;
     const statements=[];
     for(const result of results){
-      if(options.logSuccess!==false||result.status==='failed')statements.push(env.DB.prepare('INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)').bind(result.sub.user_id,'push',redactNotificationLog(title),notificationLogBody(body,options.eventId,options.incidentId),result.status));
+      if(options.logDelivery!==false&&(options.logSuccess!==false||result.status==='failed'))statements.push(env.DB.prepare('INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)').bind(result.sub.user_id,'push',redactNotificationLog(title),notificationLogBody(body,options.eventId,options.incidentId),result.status));
       if(result.gone)statements.push(env.DB.prepare('DELETE FROM push_subscriptions WHERE id=?').bind(result.sub.id));
     }
     for(let i=0;i<statements.length;i+=50)await env.DB.batch(statements.slice(i,i+50));
   }catch(error){console.error('Push notification setup failed',String(error))}
   return accepted;
+}
+
+async function queueStaffAnnouncement(request,env,user){
+  const data=await request.json().catch(()=>null);
+  const title=typeof data?.title==='string'&&strictText(data.title,80);
+  const message=typeof data?.message==='string'&&safeText(data.message,500);
+  const key=data?.requestKey;
+  if(!title||!message||typeof key!=='string'||!/^[A-Za-z0-9_-]{16,128}$/.test(key)||
+    (data.email!==undefined&&typeof data.email!=='boolean')){
+    return respond({error:'Enter a title up to 80 characters and a message up to 500 characters.'},400);
+  }
+  if(!pushReady(env))return respond({error:'Push notifications are not configured.'},503);
+  if(data.email&&!emailReady(env))return respond({error:'Email delivery is not configured.'},503);
+  const now=Math.floor(Date.now()/1000),claim='staff-announcement:'+user.id+':'+key;
+  const subject='Staff announcement: '+title;
+  // Claim a submission key and insert one durable job per recipient and selected channel.
+  const [claimed,queued]=await env.DB.batch([
+    env.DB.prepare('INSERT OR IGNORE INTO rate_limits (key,window,hits,expires) VALUES (?,?,1,?)').bind(claim,now,now+86400),
+    env.DB.prepare("INSERT INTO notification_log (user_id,channel,subject,body,status)"+
+      " SELECT id,channel,?,?,'staff_queued' FROM ("+
+      " SELECT u.id,'push' AS channel FROM users u WHERE u.role='staff' AND u.status='active'"+
+      " AND EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.user_id=u.id)"+
+      " UNION ALL SELECT id,'email' FROM users WHERE role='staff' AND status='active' AND ?=1 AND email<>''"+
+      ") WHERE changes()=1").bind(subject,message,data.email?1:0)
+  ]);
+  if(!claimed.meta.changes)return respond({ok:true,duplicate:true},202);
+  if(!queued.meta.changes){
+    await env.DB.prepare('DELETE FROM rate_limits WHERE key=?').bind(claim).run();
+    return respond({error:'There are no active staff who can receive the selected channels.'},409);
+  }
+  await audit(env,user,'staff.announcement_queued','staff',null,queued.meta.changes+' deliveries queued');
+  await defer(deliverStaffAnnouncements(env));
+  return respond({ok:true,queued:queued.meta.changes},202);
+}
+
+const staffAnnouncementDue = "(status='staff_queued' OR (status LIKE 'staff_sending:%'"+
+  " AND CAST(substr(status,15) AS INTEGER)<=unixepoch()-120))";
+async function deliverStaffAnnouncements(env){
+  const deadline=Date.now()+20000;
+  while(Date.now()<deadline){
+    const {results:jobs}=await env.DB.prepare('SELECT id,user_id,channel,subject,body FROM notification_log WHERE '+
+      staffAnnouncementDue+' ORDER BY id LIMIT 3').all();
+    if(!jobs.length)return;
+    const attempts=await Promise.allSettled(jobs.map(async job=>{
+      const claim=await env.DB.prepare("UPDATE notification_log SET status='staff_sending:'||unixepoch() WHERE id=? AND "+
+        staffAnnouncementDue+' RETURNING status').bind(job.id).first();
+      if(!claim)return;
+      const staff=await env.DB.prepare("SELECT name,email FROM users WHERE id=? AND role='staff' AND status='active'").bind(job.user_id).first();
+      let status='cancelled';
+      if(staff){
+        const delivered=job.channel==='push'
+          ? await pushMany(env,[job.user_id],job.subject,job.body,'/',{timeout:5000,logDelivery:false})
+          : await sendEmail(env,job.user_id,job.subject,job.body,staff.email,staff.name,null,5000);
+        status=delivered?'sent':'failed';
+      }
+      await env.DB.prepare('UPDATE notification_log SET status=?,subject=?,body=? WHERE id=? AND status=?')
+        .bind(status,redactNotificationLog(job.subject),redactNotificationLog(job.body),job.id,claim.status).run();
+    }));
+    if(attempts.some(attempt=>attempt.status==='rejected')){
+      console.error('Staff announcement processing interrupted. Pending deliveries will be retried.');
+      return;
+    }
+  }
 }
 function push(env,userId,title,body,url='/',eventId=null){return userId?defer(pushMany(env,[userId],title,body,url,{eventId})):Promise.resolve()}
 async function pushSupervisors(env,title,body,url='/'){
@@ -1168,7 +1234,7 @@ async function pending(env,user){
 async function approve(env,actor,id){const user=await env.DB.prepare("SELECT * FROM users WHERE id=? AND status='pending'").bind(id).first();if(!user)return respond({error:'Staff member not found.'},404);await env.DB.prepare("UPDATE users SET status='active' WHERE id=?").bind(id).run();await email(env,user.id,'Your TroopCloud account is approved','Your registration has been approved and your TroopCloud account is now active. Sign in to complete your profile, set your availability, enable notifications and request suitable roles from Upcoming Events.',user.email);await push(env,user.id,'Your TroopCloud account is approved','You can now sign in and select available event roles.','/');await audit(env,actor,'staff.approved','user',id,user.email);return respond({ok:true});}
 async function declinePendingStaff(env,actor,id){const user=await env.DB.prepare("SELECT id,name,email FROM users WHERE id=? AND role='staff' AND status='pending'").bind(id).first();if(!user)return respond({error:'Pending staff member not found.'},404);await env.DB.batch([env.DB.prepare('DELETE FROM notification_log WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM users WHERE id=?').bind(id)]);await audit(env,actor,'staff.declined','registration',null,'');await email(env,null,'Your TroopCloud registration','Thank you for your interest in TroopCloud. We are unable to approve your registration at this time. If you believe this is an error, please contact the TroopCloud team.',user.email,user.name);return respond({ok:true});}
 // Subqueries replace the old multi-way joins, which multiplied rows and were slow on larger directories.
-async function staffDirectory(env){const result=await env.DB.prepare("SELECT u.id,u.name,u.surname,u.email,u.mobile,u.role,u.status,u.tier,u.region,u.has_transport,u.profile_completed,u.created_at,(SELECT COUNT(*) FROM shift_assignments a WHERE a.user_id=u.id AND a.status='confirmed') shifts,COALESCE((SELECT ROUND(AVG((r.attendance+r.readiness+r.service)/3.0),1) FROM supervisor_ratings r WHERE r.staff_user_id=u.id),'—') rating FROM users u WHERE u.role='staff' AND u.status IN ('active','disabled') ORDER BY u.status,u.name,u.surname").all();return respond({staff:result.results});}
+async function staffDirectory(env){const result=await env.DB.prepare("SELECT u.id,u.name,u.surname,u.email,u.mobile,u.role,u.status,u.tier,u.region,u.has_transport,u.profile_completed,u.created_at,(SELECT COUNT(*) FROM shift_assignments a WHERE a.user_id=u.id AND a.status='confirmed') shifts,COALESCE((SELECT ROUND(AVG((r.attendance+r.readiness+r.service)/3.0),1) FROM supervisor_ratings r WHERE r.staff_user_id=u.id),'—') rating,(u.status='active' AND EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.user_id=u.id)) has_push FROM users u WHERE u.role='staff' AND u.status IN ('active','disabled') ORDER BY u.status,u.name,u.surname").all();return respond({staff:result.results});}
 async function staffHistory(env,user,id){const [staff,shifts]=await Promise.all([env.DB.prepare("SELECT u.id,u.name,u.surname,u.email,u.mobile,u.status,u.tier,u.region,(SELECT COUNT(*) FROM audit_log l WHERE l.actor_user_id=u.id AND l.action='assignment.cancelled' AND l.detail='Late cancellation by staff') late_cancellations,(SELECT COUNT(*) FROM shift_assignments a WHERE a.user_id=u.id AND a.status='confirmed') shifts,COALESCE((SELECT ROUND(AVG((r.attendance+r.readiness+r.service)/3.0),1) FROM supervisor_ratings r WHERE r.staff_user_id=u.id),'—') rating FROM users u WHERE u.id=? AND u.role='staff'").bind(id).first(),env.DB.prepare("SELECT e.id event_id,e.title,e.venue,e.starts_at,e.status event_status,r.title role_title,a.status assignment_status,t.status attendance_status FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id WHERE a.user_id=? AND a.status='confirmed' ORDER BY datetime(e.starts_at) DESC LIMIT 40").bind(id).all()]);if(!staff)return respond({error:'Staff member not found.'},404);return respond({staff,shifts:shifts.results,canDeleteStaff:await hasOwnerAccess(env,user)});}
 async function staffStatus(request,env,actor,id){const body=await request.json(),status=body.status;if(!['active','disabled'].includes(status))return respond({error:'Choose a valid account status.'},400);const staff=await env.DB.prepare("SELECT id,email,name FROM users WHERE id=? AND role='staff' AND status IN ('active','disabled')").bind(id).first();if(!staff)return respond({error:'Staff member not found.'},404);if(status==='disabled'){await revokeUserEventChats(env,id,'Account disabled');await env.DB.batch([env.DB.prepare('UPDATE users SET status=? WHERE id=?').bind(status,id),env.DB.prepare("UPDATE shift_assignments SET status='cancelled',cancel_reason='Account deactivated',cancelled_at=CURRENT_TIMESTAMP,late_cancel=0 WHERE user_id=? AND status IN ('requested','confirmed') AND event_id IN (SELECT id FROM events WHERE datetime(starts_at)>datetime('now'))").bind(id),env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(id)])}else{await env.DB.prepare('UPDATE users SET status=? WHERE id=?').bind(status,id).run();await email(env,id,'Your TroopCloud access is active','Your account has been activated. You can now sign in, update your profile and availability, and request roles that match your tier.',staff.email)}await audit(env,actor,'staff.status_changed','user',id,status);return respond({ok:true});}
 async function deleteStaff(request,env,actor,id){
@@ -1579,6 +1645,14 @@ async function emailNow(env,userId,subject,body,to,preferredName='',action=null,
   const log=await env.DB.prepare("INSERT INTO notification_log (user_id,channel,subject,body,status) VALUES (?,?,?,?,?)")
     .bind(userId,'email',redactNotificationLog(subject),notificationLogBody(text,body?.eventId,body?.incidentId),enabled?'sending':'queued').run();
   if(!enabled)return false;
+  const accepted=await sendEmail(env,userId,subject,text,to,preferredName,action,timeout);
+  try{
+    await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(accepted?'sent':'failed',log.meta.last_row_id).run();
+  }catch(error){console.error('Email delivery log update failed',String(error))}
+  return accepted;
+}
+async function sendEmail(env,userId,subject,text,to,preferredName,action,timeout){
+  if(!to||!emailReady(env))return false;
   const name=await emailRecipientName(env,userId,to,preferredName);
   const textContent=emailPlainText(name,text,action),htmlContent=emailDesign(subject,text,name,action);
   const brevo=Boolean(env.BREVO_API_KEY&&env.BREVO_FROM_EMAIL);
@@ -1594,9 +1668,6 @@ async function emailNow(env,userId,subject,body,to,preferredName='',action=null,
     accepted=sent.ok;
     if(!accepted)console.error('Email provider rejected notification',sent.status);
   }catch(error){console.error('Email delivery failed',String(error))}
-  try{
-    await env.DB.prepare('UPDATE notification_log SET status=? WHERE id=?').bind(accepted?'sent':'failed',log.meta.last_row_id).run();
-  }catch(error){console.error('Email delivery log update failed',String(error))}
   return accepted;
 }
 function emailDesign(subject,body,name,action=null){const safe=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));const tone=/confirmed|approved|active|welcome/i.test(subject)?'✓':/cancelled|not selected/i.test(subject)?'!':'•',label=/shift|event|call time|reminder/i.test(subject)?'EVENT UPDATE':/tier|access|supervisor/i.test(subject)?'ACCOUNT UPDATE':'TROOPCLOUD',copy=safe(body).replace(/\n\n/g,'</p><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">').replace(/\n/g,'<br>'),button=action?.url?'<p style="margin:26px 0 0"><a href="'+safe(action.url)+'" style="display:inline-block;padding:14px 20px;border-radius:9px;background:#1766da;color:#fff;text-decoration:none;font-weight:700">'+safe(action.label||'Open TroopCloud')+'</a></p>':'';return '<!doctype html><html><body style="margin:0;padding:0;background:#f3f6fb;font-family:Arial,Helvetica,sans-serif;color:#102044"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f3f6fb"><tr><td align="center" style="padding:28px 12px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border-radius:18px;overflow:hidden;box-shadow:0 8px 28px rgba(14,32,74,.10)"><tr><td style="padding:26px 34px;background:#071d49;color:#ffffff"><table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td style="font-size:25px;font-weight:700;letter-spacing:-.6px">troop<span style="color:#3c8cff">cloud</span></td><td align="right" style="font-size:11px;font-weight:700;letter-spacing:1.3px;color:#a9c9ff">'+label+'</td></tr></table></td></tr><tr><td style="padding:34px 34px 18px"><div style="width:34px;height:34px;line-height:34px;text-align:center;border-radius:50%;background:#e8f1ff;color:#1766da;font-size:20px;font-weight:700;margin-bottom:18px">'+tone+'</div><h1 style="margin:0 0 14px;font-size:25px;line-height:1.22;color:#102044;letter-spacing:-.5px">'+safe(subject)+'</h1><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">Hello, '+safe(name)+',</p><p style="margin:0 0 16px;font-size:16px;line-height:1.65;color:#52627e">'+copy+'</p>'+button+'<p style="margin:24px 0 0;font-size:16px;line-height:1.65;color:#52627e">Kind regards,<br>The TroopCloud team</p></td></tr><tr><td style="padding:16px 34px 32px"><div style="height:1px;background:#e7ebf3;margin-bottom:18px"></div><p style="margin:0;font-size:12px;line-height:1.55;color:#7d899f">This is an automated TroopCloud notification. Sign in to your account for the latest staffing information.</p></td></tr><tr><td style="padding:16px 34px;background:#f8faff;font-size:12px;color:#7d899f">Better crews. Better events. &nbsp;·&nbsp; TroopCloud</td></tr></table></td></tr></table></body></html>'}

@@ -402,6 +402,29 @@ try{
   await confirmImageCrop(page,newEventImage,'Crop event image',cropFile);
   await eventForm.getByRole('img',{name:'Selected event crop'}).waitFor();
   assert.equal(uploadedImages.length,0);
+  await eventForm.getByRole('button',{name:'+ Add another role',exact:true}).click();
+  const extraRole=eventForm.locator('.role-builder').last();
+  await extraRole.locator('select[name="roleTier"]').selectOption('4');
+  const eventViewport=page.viewportSize();
+  for(const width of [1280,768,681,640,390,320]){
+    await page.setViewportSize({...eventViewport,width});
+    const overflowing=await eventForm.evaluate(form=>{
+      const cards='.role-builder, .form-grid > section, .form-grid > div.full';
+      const outside=(element,card)=>{
+        const bounds=element.getBoundingClientRect(),parent=card.getBoundingClientRect();
+        const style=getComputedStyle(card);
+        return bounds.left<parent.left+parseFloat(style.paddingLeft)-1 ||
+          bounds.right>parent.right-parseFloat(style.paddingRight)+1;
+      };
+      return [...form.querySelectorAll('input, select, textarea, button, .tc-cropped-image img, .role-builder')]
+        .filter(element=>element.getClientRects().length)
+        .filter(element=>outside(element,form)||outside(element,element.parentElement.closest(cards)||form))
+        .map(element=>element.getAttribute('name')||element.id||element.textContent.trim()||element.className);
+    });
+    assert.deepEqual(overflowing,[],'Create event fields and actions fit their cards at '+width+'px');
+  }
+  await page.setViewportSize(eventViewport);
+  await extraRole.getByRole('button',{name:'Remove',exact:true}).click();
   await eventForm.locator('[name="title"]').fill('Crop smoke test');
   await eventForm.locator('[name="city"]').fill('Cape Town');
   await eventForm.locator('[name="venue"]').fill('Harbour Hall');

@@ -122,6 +122,14 @@ const server=createServer(async(request,response)=>{
       id:1,hasImage:true,title:events[0].title,starts_at:events[0].startsAt,venue:events[0].venue,city:events[0].city,
       roles:events[0].roles,ends_at:'2027-01-15T15:00:00.000Z',checkin_required:false
     }});
+    if(url.pathname==='/api/supervisor/events/1/attendance.csv'){
+      response.writeHead(200,{
+        'Content-Type':'text/csv; charset=utf-8',
+        'Content-Disposition':"attachment; filename=\"Open board event - 2027-01-15.csv\"; filename*=UTF-8''Open%20board%20event%20%E2%80%93%202027-01-15.csv"
+      });
+      response.end('\uFEFFName,Surname\r\nJamie,Replacement\r\n');
+      return;
+    }
     if(url.pathname==='/api/supervisor/events/1/roster')return json(response,{
       event:{id:1,title:events[0].title,supervisor_id:user.id,supervisor_name:user.name,supervisor_surname:user.surname},
       crew:[],supervisors:[user],suggestions:[replacement]
@@ -206,9 +214,42 @@ try{
   const rosterResponse=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/supervisor/events/1/roster');
   await page.getByRole('button',{name:'Open roster',exact:true}).click();
   assert.equal((await rosterResponse).status(),200);
-  const attendanceDownload=page.getByRole('link',{name:'Download attendance (CSV)',exact:true});
-  await attendanceDownload.waitFor();
-  assert.equal(await attendanceDownload.getAttribute('href'),'/api/supervisor/events/1/attendance.csv');
+  const attendanceDownload=page.getByRole('button',{name:'Download attendance (CSV)',exact:true});
+  const rosterHeading=page.getByRole('heading',{name:events[0].title+' roster',exact:true});
+  const rosterUrl=page.url(),csvFilename='Open board event – 2027-01-15.csv';
+  const downloaded=page.waitForEvent('download');
+  await attendanceDownload.click();
+  const csvDownload=await downloaded;
+  assert.equal(csvDownload.suggestedFilename(),csvFilename);
+  const csvBytes=await readFile(await csvDownload.path());
+  assert.ok(csvBytes.equals(Buffer.from('\uFEFFName,Surname\r\nJamie,Replacement\r\n')));
+  assert.equal(page.url(),rosterUrl);
+
+  await page.evaluate(()=>{
+    Object.defineProperties(navigator,{
+      standalone:{configurable:true,value:true},
+      canShare:{configurable:true,value:data=>data.files?.[0]?.type==='text/csv'},
+      share:{configurable:true,value:async data=>{
+        window.sharedAttendance={name:data.files[0].name,type:data.files[0].type,contents:await data.files[0].text()};
+        throw new DOMException('Share sheet dismissed','AbortError');
+      }}
+    });
+  });
+  await attendanceDownload.click();
+  const saveCsv=page.getByRole('dialog',{name:'Attendance CSV',exact:true});
+  await saveCsv.getByRole('button',{name:'Save or share CSV',exact:true}).click();
+  await page.waitForFunction(()=>Boolean(window.sharedAttendance));
+  assert.deepEqual(await page.evaluate(()=>window.sharedAttendance),{
+    name:csvFilename,type:'text/csv',contents:'Name,Surname\r\nJamie,Replacement\r\n'
+  });
+  await rosterHeading.waitFor();
+  assert.equal(page.url(),rosterUrl);
+  await page.evaluate(()=>{
+    delete navigator.standalone;
+    delete navigator.canShare;
+    delete navigator.share;
+    delete window.sharedAttendance;
+  });
   const suggestion=page.locator('[data-assign-suggestion="0"]');
   try{
     await suggestion.waitFor();

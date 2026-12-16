@@ -248,6 +248,70 @@ async function cancel(eventId,lateCancelFrom){
 async function rateCrew(eventId){try{let d=await api('/api/events/'+eventId+'/crew'),people=d.crew.filter(x=>x.id!==state.user.id),rows=people.map(p=>'<div class="shift"><div><strong>'+p.name+' '+p.surname+'</strong><span>'+p.role_title+'</span></div><span><button class="action outline" data-peer="'+p.id+'" data-kind="trooper">✦ Trooper</button> <button class="action outline" data-peer="'+p.id+'" data-kind="needs_support">Needs support</button></span></div>').join('')||'<p class="muted">No co-workers are available for feedback.</p>';shell('<button class="back" id="back">← My shifts</button><section class="section"><h2>Anonymous peer feedback</h2><p class="muted">This is visible only as anonymous event-based recognition.</p><div class="panel">'+rows+'</div></section>');document.querySelector('#back').onclick=myShifts;document.querySelectorAll('[data-peer]').forEach(b=>b.onclick=async()=>{try{await api('/api/events/'+eventId+'/peer-feedback','POST',{toUserId:Number(b.dataset.peer),kind:b.dataset.kind});notice('Anonymous feedback saved.')}catch(x){notice(x.message)}})}catch(x){notice(x.message)}}
 async function group(id){try{let event=state.events.find(x=>x.id==id),d=await api('/api/events/'+id+'/messages');state.view='home';let feed=d.messages.map(m=>'<div class="bubble"><b>'+m.name+' '+m.surname+'</b>'+m.body+'</div>').join('')||'<p class="muted">No messages yet. Start the conversation.</p>';shell('<button class="back" id="back">← Back to events</button><section class="section"><h2>'+event.title+' group</h2><div class="panel"><div class="group">'+feed+'</div><form class="message-form" id="messageForm"><input name="body" maxlength="1000" placeholder="Write an update"><button class="action">Send</button></form></div></section>');document.querySelector('#back').onclick=home;document.querySelector('#messageForm').onsubmit=async e=>{e.preventDefault();let text=new FormData(e.target).get('body');try{await api('/api/events/'+id+'/messages','POST',{body:text});group(id)}catch(x){notice(x.message)}}}catch(x){notice(x.message)}}
 async function supervisor(){if(state.user.role!=='supervisor'){state.view='home';shell('<section class="section"><h2>Supervisor tools</h2><div class="panel"><p class="muted">These tools are available only to approved supervisors.</p></div></section>');return}try{let [pendingData,staffData]=await Promise.all([api('/api/supervisor/pending'),api('/api/supervisor/staff')]);state.view='supervisor';let pendingList=pendingData.users.map(u=>'<div class="pending"><span><b>'+u.name+' '+u.surname+'</b><br><small>'+u.email+' · '+u.mobile+'</small></span><button class="action" data-approve="'+u.id+'">Approve</button></div>').join('')||'<p class="muted">No staff awaiting approval.</p>';let staff=staffData.staff.map(u=>'<article class="staff-row"><header><span><b>'+u.name+' '+u.surname+'</b><br><small>Tier '+u.tier+' · '+u.status+' · '+u.shifts+' confirmed shifts</small></span><span><small>'+u.rating+' avg rating</small></span></header><small>'+u.email+' · '+(u.region||'Profile incomplete')+'</small><div class="staff-actions"><button class="action outline" data-tier="'+u.id+'" data-current-tier="'+Number(u.tier)+'">Set tier</button><button class="action outline" data-status="'+u.id+'" data-current="'+u.status+'">'+(u.status==='disabled'?'Reactivate':'Deactivate')+'</button></div></article>').join('')||'<p class="muted">No staff accounts yet.</p>';let events=state.events.map(e=>'<div class="pending"><span><b>'+e.title+'</b><br><small>'+e.venue+'</small></span><span><button class="action outline" data-roster="'+e.id+'">Roster</button> <button class="action outline" data-rate-crew="'+e.id+'">Rate crew</button> <button class="action outline" data-complete="'+e.id+'">Complete</button></span></div>').join('');shell('<section class="section"><h2>Staff approvals</h2><div class="panel">'+pendingList+'</div></section><section class="section"><h2>Staff directory</h2><div class="panel">'+staff+'</div></section><section class="section"><h2>Event controls</h2><div class="panel">'+events+'</div></section>');document.querySelectorAll('[data-approve]').forEach(b=>b.onclick=()=>approve(b.dataset.approve));document.querySelectorAll('[data-complete]').forEach(b=>b.onclick=()=>completeEvent(b.dataset.complete));document.querySelectorAll('[data-rate-crew]').forEach(b=>b.onclick=()=>rateStaff(b.dataset.rateCrew));document.querySelectorAll('[data-roster]').forEach(b=>b.onclick=()=>showRoster(b.dataset.roster));document.querySelectorAll('[data-tier]').forEach(b=>b.onclick=()=>changeTier(b.dataset.tier,b.dataset.currentTier));document.querySelectorAll('[data-status]').forEach(b=>b.onclick=()=>changeStatus(b.dataset.status,b.dataset.current))}catch(x){notice(x.message)}}
+function attendanceCsvFilename(disposition){
+  const encoded=disposition?.match(/filename\*=UTF-8''([^;]+)/i);
+  if(encoded){
+    try{return decodeURIComponent(encoded[1])}catch{}
+  }
+  return disposition?.match(/filename="([^"]+)"/i)?.[1]||'attendance.csv';
+}
+
+async function downloadAttendanceCsv(eventId,button){
+  const label=button.textContent,controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),20000);
+  button.disabled=true;
+  button.textContent='Preparing CSV…';
+  try{
+    if(navigator.onLine===false)throw new Error('You are offline. Check your connection and try again.');
+    const response=await fetch('/api/supervisor/events/'+eventId+'/attendance.csv',{cache:'no-store',signal:controller.signal});
+    if(response.status===401){
+      state.user=null;
+      auth();
+      notice('Your session expired. Please sign in again.');
+      return;
+    }
+    if(!response.ok){
+      const error=await response.json().catch(()=>({}));
+      throw new Error(error.error||'Could not download attendance. Please try again.');
+    }
+    if(!/^text\/csv\b/i.test(response.headers.get('Content-Type')||''))throw new Error('TroopCloud did not return the attendance CSV.');
+    const filename=attendanceCsvFilename(response.headers.get('Content-Disposition'));
+    const file=new File([await response.blob()],filename,{type:'text/csv'});
+    clearTimeout(timeout);
+    if(!button.isConnected)return;
+
+    const appleMobile=typeof navigator.standalone==='boolean'||/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+    if(appleMobile){
+      const shareData={files:[file]};
+      if(typeof navigator.share==='function'&&navigator.canShare?.(shareData)){
+        // Open the share sheet from the next tap, after the file has finished loading.
+        const save=await tcConfirm('Choose Save to Files to keep the CSV. Close the share sheet to return to the roster.',{
+          title:'Attendance CSV',confirmLabel:'Save or share CSV'
+        });
+        if(save&&button.isConnected)await navigator.share(shareData);
+        return;
+      }
+      if(navigator.standalone===true){
+        notice('Open TroopCloud in Safari to download this CSV.');
+        return;
+      }
+    }
+
+    const href=URL.createObjectURL(file),link=Object.assign(document.createElement('a'),{href,download:filename});
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(href),30000);
+  }catch(error){
+    if(controller.signal.aborted)notice('The download timed out. Please try again.');
+    else if(error.name!=='AbortError')notice(error instanceof TypeError?'Could not download attendance. Please try again.':error.message);
+  }finally{
+    clearTimeout(timeout);
+    button.disabled=false;
+    button.textContent=label;
+  }
+}
+
 async function showRoster(id){
   try{
     const d=await api('/api/supervisor/events/'+id+'/roster');
@@ -264,8 +328,9 @@ async function showRoster(id){
       const call=phone?'<a class="action outline" href="tel:+'+phone+'">Call</a>':'';
       return '<li><div><b>'+esc((s.name||'')+' '+(s.surname||''))+'</b><small>Tier '+Number(s.tier)+' · eligible for '+esc(s.role_title||'this role')+'</small><small>Mobile: '+esc(mobile||'Not available')+' · '+availability+' · '+region+' · '+overlap+'</small></div><span><button class="action" data-assign-suggestion="'+index+'"'+assignDisabled+'>Assign</button> '+call+'</span></li>';
     }).join('')||'<li>No eligible replacement suggestions right now.</li>';
-    shell('<button class="back" id="back">← Supervisor tools</button><section class="form-page"><div class="form-head"><h1>'+esc(d.event.title)+' roster</h1><p>Requests are ranked by tier and application time. Confirmed crew can be checked in live.</p></div><section class="form-section"><h2>Assigned supervisor</h2><p>'+esc(((d.event.supervisor_name||'Unassigned')+' '+(d.event.supervisor_surname||'')).trim())+'</p><label>Event supervisor<select id="eventSupervisor"><option value="">Choose active supervisor</option>'+supervisors+'</select></label><br><button class="action outline" id="assignSupervisor">Assign supervisor</button></section><section class="form-section"><h2>Applications, standby and attendance</h2><a class="action outline" href="/api/supervisor/events/'+Number(id)+'/attendance.csv" download>Download attendance (CSV)</a>'+crew+'</section><section class="form-section"><h2>Replacement suggestions</h2><ul class="audit-list">'+suggestions+'</ul></section></section>');
+    shell('<button class="back" id="back">← Supervisor tools</button><section class="form-page"><div class="form-head"><h1>'+esc(d.event.title)+' roster</h1><p>Requests are ranked by tier and application time. Confirmed crew can be checked in live.</p></div><section class="form-section"><h2>Assigned supervisor</h2><p>'+esc(((d.event.supervisor_name||'Unassigned')+' '+(d.event.supervisor_surname||'')).trim())+'</p><label>Event supervisor<select id="eventSupervisor"><option value="">Choose active supervisor</option>'+supervisors+'</select></label><br><button class="action outline" id="assignSupervisor">Assign supervisor</button></section><section class="form-section"><h2>Applications, standby and attendance</h2><button type="button" class="action outline" id="downloadAttendanceCsv">Download attendance (CSV)</button>'+crew+'</section><section class="form-section"><h2>Replacement suggestions</h2><ul class="audit-list">'+suggestions+'</ul></section></section>');
     document.querySelector('#back').onclick=supervisor;
+    document.querySelector('#downloadAttendanceCsv').onclick=event=>downloadAttendanceCsv(id,event.currentTarget);
     document.querySelector('#assignSupervisor').onclick=async()=>{const select=document.querySelector('#eventSupervisor'),supervisorId=Number(select.value),person=(d.supervisors||[]).find(item=>Number(item.id)===supervisorId);if(!person){notice('Choose an active supervisor.');return}const name=((person.name||'')+' '+(person.surname||'')).trim();if(!await tcConfirm('Hand this event to '+name+'? They will be notified immediately.',{title:'Assign event supervisor',confirmLabel:'Assign supervisor'}))return;try{await api('/api/supervisor/events/'+id+'/supervisor','POST',{supervisorId});notice(name+' is now assigned and has been notified.');showRoster(id)}catch(error){notice(error.message)}};
     document.querySelectorAll('[data-approve-request]').forEach(button=>button.onclick=()=>reviewRequest(id,button.dataset.approveRequest,'approve'));
     document.querySelectorAll('[data-decline-request]').forEach(button=>button.onclick=()=>reviewRequest(id,button.dataset.declineRequest,'decline'));

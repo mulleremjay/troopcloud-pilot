@@ -6,7 +6,7 @@ import { RELEASE_ID, RELEASE_TOKEN } from '../release.mjs';
 
 const root=process.cwd(),publicDir=join(root,'public'),assetsDir=join(publicDir,'assets');
 const cssSources=["styles.css","pilot.css","troopcloud-forms.css","troopcloud-ops.css","troopcloud-night.css","troopcloud-premium.css","troopcloud-mobile.css","troopcloud-loader.css","troopcloud-auth-polish.css","troopcloud-final.css","troopcloud-live.css","troopcloud-chat.css","troopcloud-nav.css","troopcloud-event-day.css","troopcloud-supervisor-polish.css","troopcloud-recording-polish.css","troopcloud-manage-workspace.css","troopcloud-theme.css","troopcloud-release.css","troopcloud-light-mode.css","troopcloud-mobile-card-refinement.css"];
-const jsSources=["app.js","troopcloud-events.js","troopcloud-event-day.js","troopcloud-supervisor-polish.js","troopcloud-recording-polish.js","troopcloud-manage-workspace.js","troopcloud-incidents.js","troopcloud-supervisor-incidents.js"];
+const jsSources=["app.js","troopcloud-events.js","troopcloud-event-day.js","troopcloud-supervisor-polish.js","troopcloud-recording-polish.js","troopcloud-manage-workspace.js","troopcloud-incidents.js","troopcloud-supervisor-incidents.js","troopcloud-contacts.js"];
 const staticFiles=['offline.html','manifest.webmanifest','troopcloud-logo.webp','troopcloud-logo-transparent.png','_headers'];
 const staticDirectories=['icons'];
 const read=path=>readFileSync(join(root,path),'utf8');

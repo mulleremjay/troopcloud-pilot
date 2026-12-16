@@ -286,6 +286,12 @@ function incidentPersonName(person) {
   return [person?.name,person?.surname].filter(Boolean).map(incidentText).join(' ');
 }
 
+function incidentContactMessage(incident, id, person) {
+  const event = incidentPlainText(incident.event_title) || 'a non-event report';
+  return "Hi "+(incidentPlainText(person?.name) || 'there')+", about the incident '"+incidentPlainText(incident.title)+
+    "' (TroopCloud #"+id+") at "+event+": ";
+}
+
 function incidentCanReopen(incident) {
   const elapsed = Date.now()-incidentDate(incident.resolved_at).getTime();
   return incident.status === 'resolved' && elapsed >= 0 && elapsed <= 48*60*60*1000;
@@ -334,8 +340,8 @@ async function showIncident(value, back = profileDashboard, backLabel = 'Back to
     const assignee = incident.assignee;
     const assignedName = incidentPersonName(assignee);
     const phone = supervisorPhone(assignee?.mobile);
-    const contact = phone ? '<div class="form-actions"><a class="action outline" href="https://wa.me/'+phone+
-      '" target="_blank" rel="noopener">WhatsApp</a><a href="tel:+'+phone+'">Call</a></div>' : '';
+    const whatsapp = whatsappButton(assignee?.mobile,incidentContactMessage(incident,id,assignee),'');
+    const contact = phone ? '<div class="form-actions"><a href="tel:+'+phone+'">Call</a>'+whatsapp+'</div>' : '';
     const reporter = incidentNumber(incident.reported_by) === incidentNumber(state.user?.id);
     content.outerHTML =
       incidentDetailsSection(incident,id)+

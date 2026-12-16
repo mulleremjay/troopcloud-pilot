@@ -153,12 +153,9 @@ function showSupervisorIncidents(filters = {}, back = supervisor, backLabel = 'B
 function supervisorIncidentContacts(incident, id) {
   const reporter = incident.reporter;
   const phone = rosterCallNumber(reporter?.mobile);
-  const event = incidentPlainText(incident.event_title) || 'a non-event report';
-  const message = "Hi "+(incidentPlainText(reporter?.name) || 'there')+", about the incident '"+incidentPlainText(incident.title)+
-    "' (TroopCloud #"+id+") at "+event+": ";
+  const whatsapp = whatsappButton(reporter?.mobile,incidentContactMessage(incident,id,reporter));
   const actions = phone ? '<div class="form-actions"><a class="action outline" href="tel:+'+phone+'">Call</a>'+
-    '<a class="action outline" href="https://wa.me/'+phone+'?text='+encodeURIComponent(message)+
-    '" target="_blank" rel="noopener">WhatsApp</a></div>' : '';
+    whatsapp+'</div>' : '';
   return '<section class="form-section"><h2>Reporter</h2><p>'+(incidentPersonName(reporter) || 'Unknown')+'</p>'+actions+
     '<h3>Assigned supervisor</h3><p>'+(incidentPersonName(incident.assignee) || 'Unassigned')+'</p></section>';
 }

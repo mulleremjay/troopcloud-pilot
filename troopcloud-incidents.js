@@ -34,13 +34,23 @@ function incidentNumber(value) {
 
 function openIncidentLink() {
   const url = new URL(location.href);
+  const view = url.searchParams.get('view');
   const id = incidentNumber(url.searchParams.get('incidentId'));
-  if (url.searchParams.get('view') !== 'incident' || !id) return false;
+  const dashboard = view === 'incidents' && state.user?.role === 'supervisor';
+  if (!dashboard && (view !== 'incident' || !id)) return false;
+  const eventId = incidentNumber(url.searchParams.get('eventId'));
   url.searchParams.delete('view');
   url.searchParams.delete('incidentId');
+  if (dashboard) url.searchParams.delete('eventId');
   history.replaceState(history.state,'',url);
-  showIncident(id);
+  if (dashboard) showSupervisorIncidents({eventId},home,'Back to events');
+  else openIncidentForRole(id);
   return true;
+}
+
+function openIncidentForRole(id, back, backLabel) {
+  if (state.user?.role === 'supervisor') return showSupervisorIncident(id,back,backLabel);
+  return showIncident(id,back,backLabel);
 }
 
 function reportIssueButton(eventId = '', eventTitle = '') {
@@ -198,8 +208,12 @@ function showIncidentReceipt(id, pendingPhoto, back, backLabel) {
 // The incident API returns HTML-escaped text. Decode one layer and escape it
 // for the exact context so stored plain text and pre-escaped values display safely.
 function incidentText(value) {
+  return esc(incidentPlainText(value));
+}
+
+function incidentPlainText(value) {
   const entities = {'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'"};
-  return esc(String(value ?? '').replace(/&(?:amp|lt|gt|quot|#39);/g, part => entities[part]));
+  return String(value ?? '').replace(/&(?:amp|lt|gt|quot|#39);/g, part => entities[part]);
 }
 
 function incidentDate(value) {
@@ -272,6 +286,42 @@ function incidentPersonName(person) {
   return [person?.name,person?.surname].filter(Boolean).map(incidentText).join(' ');
 }
 
+function incidentCanReopen(incident) {
+  const elapsed = Date.now()-incidentDate(incident.resolved_at).getTime();
+  return incident.status === 'resolved' && elapsed >= 0 && elapsed <= 48*60*60*1000;
+}
+
+function incidentFacts(fields) {
+  return '<dl class="incident-details">'+fields.filter(([,text]) => text)
+    .map(([label,text]) => '<div><dt>'+label+'</dt><dd>'+text+'</dd></div>').join('')+'</dl>';
+}
+
+function incidentDetailsSection(incident, id) {
+  const details = incidentFacts([
+    ['Category',esc(incidentCategories[incident.category] || 'Other')],
+    ['Priority',incidentPriorities[incident.priority]?.label || 'Unknown'],
+    ['Event',incidentText(incident.event_title) || 'Not event related'],
+    ['Reported',incidentTime(incident.created_at)],
+    ['Location',incidentText(incident.location)],
+    ['What happened',incidentText(incident.description)],
+    ['Acknowledged',incidentTime(incident.acknowledged_at)],
+    ['Resolved',incidentTime(incident.resolved_at)],
+    ['Resolution',incidentText(incident.resolution)],
+    ['Fixed by',incidentPersonName(incident.fixedBy) || incidentText(incident.fixed_by_text)]
+  ]);
+  return '<section class="form-section"><h2>'+incidentText(incident.title)+'</h2>'+incidentStatusChip(incident.status)+details+
+    (incident.hasPhoto ? '<img class="incident-photo" src="/api/incidents/'+id+'/photo" alt="Photo attached to incident #'+id+'">' : '')+
+    '</section>';
+}
+
+function incidentTimelineSection(incident) {
+  const timeline = (incident.timeline || []).map(update =>
+    '<li><p class="incident-text">'+incidentText(update.body)+'</p><small class="muted">'+
+    (incidentPersonName(update.author) || (update.kind === 'escalation' ? 'TroopCloud' : 'Former account'))+
+    ' · '+incidentTime(update.created_at)+'</small></li>').join('');
+  return '<section class="form-section"><h2>Timeline</h2><ol class="incident-timeline">'+timeline+'</ol></section>';
+}
+
 async function showIncident(value, back = profileDashboard, backLabel = 'Back to profile') {
   const id = incidentNumber(value);
   if (!id) return;
@@ -286,30 +336,14 @@ async function showIncident(value, back = profileDashboard, backLabel = 'Back to
     const phone = supervisorPhone(assignee?.mobile);
     const contact = phone ? '<div class="form-actions"><a class="action outline" href="https://wa.me/'+phone+
       '" target="_blank" rel="noopener">WhatsApp</a><a href="tel:+'+phone+'">Call</a></div>' : '';
-    const timeline = (incident.timeline || []).map(update =>
-      '<li><p class="incident-text">'+incidentText(update.body)+'</p><small class="muted">'+
-      [incidentPersonName(update.author),incidentTime(update.created_at)].filter(Boolean).join(' · ')+'</small></li>').join('');
     const reporter = incidentNumber(incident.reported_by) === incidentNumber(state.user?.id);
-    const elapsed = Date.now()-incidentDate(incident.resolved_at).getTime();
-    const canReopen = reporter && incident.status === 'resolved' && elapsed >= 0 && elapsed <= 48*60*60*1000;
-    const details = [
-      ['Category',esc(incidentCategories[incident.category] || 'Other')],
-      ['Priority',incidentPriorities[incident.priority]?.label || 'Unknown'],
-      ['Event',incidentText(incident.event_title) || 'Not event related'],
-      ['Reported',incidentTime(incident.created_at)],
-      ['Location',incidentText(incident.location)],
-      ['What happened',incidentText(incident.description)],
-      ['Resolution',incidentText(incident.resolution)]
-    ].filter(([,text]) => text).map(([label,text]) => '<div><dt>'+label+'</dt><dd>'+text+'</dd></div>').join('');
     content.outerHTML =
-      '<section class="form-section"><h2>'+incidentText(incident.title)+'</h2>'+incidentStatusChip(incident.status)+
-      '<dl class="incident-details">'+details+'</dl>'+
-      (incident.hasPhoto ? '<img class="incident-photo" src="'+path+'/photo" alt="Photo attached to incident #'+id+'">' : '')+
-      '</section><section class="form-section"><h2>Assigned supervisor</h2><p>'+(assignedName || 'Waiting for assignment')+'</p>'+contact+'</section>'+
-      '<section class="form-section"><h2>Timeline</h2><ol class="incident-timeline">'+timeline+'</ol></section>'+
+      incidentDetailsSection(incident,id)+
+      '<section class="form-section"><h2>Assigned supervisor</h2><p>'+(assignedName || 'Waiting for assignment')+'</p>'+contact+'</section>'+
+      incidentTimelineSection(incident)+
       (reporter ? '<form class="form-section" id="incidentNote"><label>Note<textarea name="note" required maxlength="2000"></textarea></label>'+
         '<div class="form-actions"><button class="action" type="submit">Add a note</button>'+
-        (canReopen ? '<button class="action outline" id="reopenIncident" type="button">Reopen</button>' : '')+'</div></form>' : '');
+        (incidentCanReopen(incident) ? '<button class="action outline" id="reopenIncident" type="button">Reopen</button>' : '')+'</div></form>' : '');
     if (!reporter) return;
     const form = page.querySelector('#incidentNote');
     const note = form.elements.note;

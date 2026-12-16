@@ -18,7 +18,7 @@
 
 /* Supervisor and owner workspaces. */
 :root[data-theme="light"] :is(.manage-workspace-head p,.manage-block-head p,.manage-staff-results-head,.manage-staff-tools label,.manage-profile-head p,.manage-profile-controls label,.event-filter,.tc-role-why){color:#55718b!important}
-:root[data-theme="light"] :is(.manage-summary span,.manage-count,.manage-block,.manage-approval,.manage-event-card,.manage-staff-directory,.manage-staff-card,.manage-profile-metrics>div,.manage-profile-controls form,.manage-profile-access,.manage-empty,.tc-shift-card){
+:root[data-theme="light"] :is(.manage-summary span,.manage-count,.manage-block,.manage-approval,.manage-event-card,.manage-staff-directory,.manage-event-archive,.manage-danger-zone,.manage-staff-card,.manage-profile-metrics>div,.manage-profile-controls form,.manage-profile-access,.manage-empty,.tc-shift-card){
   background:#fff!important;border-color:#c7d9eb!important;color:#102d4a!important;box-shadow:0 8px 20px rgba(33,74,115,.07)!important;
 }
 :root[data-theme="light"] :is(.manage-summary b,.manage-count,.manage-event-card h3,.manage-approval b,.manage-staff-main b,.manage-profile-metrics b,.manage-profile-access b,.manage-empty b,.event-upcoming .role strong){color:#102d4a!important}
@@ -26,7 +26,7 @@
 :root[data-theme="light"] :is(.manage-event-roles span,.manage-event-status,.manage-staff-status,.manage-staff-open,.tc-rating-unavailable){
   background:#edf5ff!important;border-color:#bfd6ef!important;color:#1b5d9f!important;
 }
-:root[data-theme="light"] :is(.manage-event-status.attention,.manage-event-status.complete,.manage-event-status.cancelled,.manage-staff-status.disabled){
+:root[data-theme="light"] .manage-event-status.complete{
   background:#e4efff!important;border-color:#a8c9eb!important;color:#165995!important;
 }
 :root[data-theme="light"] :is(.manage-staff-card:hover,.manage-staff-card:focus-visible,.manage-event-card:hover){
@@ -77,7 +77,6 @@
 /* Shared light-mode edges: components loaded earlier cannot retain legacy teal or square tabs. */
 :root[data-theme="light"] :is(.action,.chat-send,.event-action){background:#176de8!important;border-color:#176de8!important;color:#fff!important;box-shadow:0 6px 14px rgba(23,109,232,.17)!important}
 :root[data-theme="light"] :is(.action.outline,.outline,.back,.badge,.install-mini,.outline-btn){background:#fff!important;border-color:#aac8e6!important;color:#176de8!important;box-shadow:none!important}
-:root[data-theme="light"] :is(.danger-action,.headcount-actions button[data-attendance="no_show"]){background:#edf5ff!important;border-color:#aac8e6!important;color:#176de8!important}
 :root[data-theme="light"] :is(.logo,.logo i,.auth-brand-copy strong,.auth-brand-copy strong span){color:#176de8!important}
 :root[data-theme="light"] .logo i{background:#176de8!important;color:#fff!important}
 :root[data-theme="light"] :is(.tabs,.manage-tabs,.event-tabs){display:flex!important;gap:6px!important;padding:5px!important;border:1px solid #c7d9eb!important;border-radius:14px!important}
@@ -108,7 +107,7 @@
 
 
 /* Page wrappers are transparent; only actual cards carry a white surface. */
-:root[data-theme="light"] .section>:not(.event,.panel,.profile-strip,.form-section,.event-detail,.event-detail-block,.event-notes,.event-roles,.manage-staff-card,.manage-profile-section,.tc-today-card,.tc-schedule-row){
+:root[data-theme="light"] .section>:not(.event,.panel,.profile-strip,.form-section,.event-detail,.event-detail-block,.event-notes,.event-roles,.manage-staff-card,.manage-profile-section,.tc-today-card,.tc-schedule-row,.manage-block,.manage-staff-directory,.manage-event-archive,.manage-danger-zone){
   background:transparent!important;border-color:transparent!important;box-shadow:none!important;
 }
 :root[data-theme="light"] .back{
@@ -129,3 +128,24 @@
   background:#edf5ff!important;border-color:#bfd6ef!important;color:#1b5d9f!important;
 }
 :root[data-theme="light"] .tc-shift-actions{justify-content:flex-end!important}
+
+:root[data-theme="light"] :is(.tc-shift-status.confirmed,.tc-status-chip:not(.is-pending,.is-cancelled),.shift-status.confirmed,.my-shift-status.confirmed,.manage-event-status.ready,.manage-staff-status.active,.event-action.joined,[data-assignment-status="confirmed"]){
+  background:#e8f6ed!important;border-color:#527b62!important;color:#18583b!important;
+}
+:root[data-theme="light"] :is(.tc-shift-status.pending,.tc-status-chip.is-pending,.shift-status.requested,.shift-status.standby,.my-shift-status.pending,.manage-event-status.attention,.manage-staff-status.pending,.tc-pending,[data-assignment-status="requested"],[data-assignment-status="standby"]){
+  background:#fff4dc!important;border-color:#8b6828!important;color:#694200!important;
+}
+:root[data-theme="light"] :is(.tc-shift-status.cancelled,.tc-status-chip.is-cancelled,.shift-status.cancelled,.shift-status.declined,.my-shift-status.cancelled,.manage-event-status.cancelled,.manage-staff-status.disabled,[data-assignment-status="cancelled"],[data-assignment-status="declined"]){
+  background:#edf1f5!important;border-color:#687789!important;color:#37475a!important;
+}
+:root[data-theme="light"] :is(.danger-action,.headcount-actions button[data-attendance="no_show"],.manage-danger-trigger){
+  background:#fff0f2!important;border-color:#aa4058!important;color:#9b2140!important;
+}
+:root[data-theme="light"] .manage-danger-confirm{
+  background:#a32343!important;border-color:#a32343!important;color:#fff!important;
+}
+:root[data-theme="light"] .manage-danger-zone .manage-block-head h3{color:#9b2140!important}
+:root[data-theme="light"] .manage-danger-zone{border-color:#aa4058!important}
+:root[data-theme="light"] .manage-event-archive summary small{color:var(--muted)}
+:root[data-theme="light"] .manage-event-archive summary i{color:#245d91}
+:root[data-theme="light"] .tc-shift-group-active .tc-shift-actions{justify-content:flex-start!important}

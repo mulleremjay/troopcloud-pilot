@@ -279,6 +279,13 @@ try{
   const standbyCard=page.locator('.tc-shift-group-active .tc-shift-pending').filter({hasText:'Standby shift'});
   await standbyCard.getByText('Standby',{exact:true}).waitFor();
   await standbyCard.getByRole('button',{name:'Cancel',exact:true}).waitFor();
+  const lastTheme=await page.evaluate(()=>document.documentElement.dataset.theme);
+  await page.evaluate(()=>{document.documentElement.dataset.theme='light'});
+  const standbyColours=await standbyCard.getByText('Standby',{exact:true}).evaluate(badge=>[
+    getComputedStyle(badge).backgroundColor,getComputedStyle(badge).color
+  ]);
+  assert.deepEqual(standbyColours,['rgb(255, 244, 220)','rgb(105, 66, 0)']);
+  await page.evaluate(theme=>{document.documentElement.dataset.theme=theme},lastTheme);
   const activeShift=page.locator('.tc-shift-group-active .tc-shift-card').filter({hasText:shifts[0].title});
   const image=await activeShift.locator('img.event-art').elementHandle();
   const shiftTools=await page.locator('#tcShiftTools').elementHandle();

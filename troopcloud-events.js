@@ -233,6 +233,7 @@ async function syncMyShifts(view,manual){
         }
       });
     });
+    offerConfirmedShiftPush(view,data.shifts||[]);
     if(manual)notice('My shifts refreshed.');
   }finally{
     myShiftsSyncing=false;
@@ -284,12 +285,19 @@ function myShiftGroups(shifts){
   return groups.map(group=>'<section class="manage-block tc-shift-group tc-shift-group-'+group.key+'" data-shift-key="'+group.key+'"><div class="manage-block-head tc-shift-group-head"><div><span class="eyebrow">'+group.name.toUpperCase()+'</span><h3>'+group.name+'</h3><p>'+group.copy+'</p></div><span class="manage-count">'+group.items.length+' event'+(group.items.length===1?'':'s')+'</span></div><div class="tc-shift-list">'+group.items.map(card).join('')+'</div></section>').join('')||'<section class="manage-block tc-shift-empty" data-shift-key="empty"><span>✦</span><h3>No shifts yet</h3><p>Your requests and confirmed event work will appear here.</p></section>';
 }
 
+function offerConfirmedShiftPush(view,shifts){
+  if(state.user?.role==='staff'&&shifts.some(shift=>shift.assignment_status==='confirmed'&&['open','closed'].includes(shift.status)&&Date.parse(shift.starts_at)>Date.now())){
+    offerPushPrompt(view?.querySelector('.tc-shift-groups'),'Get call time reminders and updates for your confirmed shifts.');
+  }
+}
+
 async function myShifts(){
   try{
     const data=await api('/api/my-shifts');
     myShiftsLastFetch=Date.now();
     state.view='shifts';
     shell('<section class="section manage-workspace tc-my-shifts"><header class="manage-workspace-head"><div><span class="eyebrow">MY WORK</span><h2>My shifts</h2><p>Your event work, status and feedback in one clear view.</p></div></header><div class="tc-shift-groups">'+myShiftGroups(data.shifts||[])+'</div></section>');
+    offerConfirmedShiftPush(document.querySelector('.tc-my-shifts'),data.shifts||[]);
     document.querySelector('.tc-shift-groups').addEventListener('click',event=>{
       const button=event.target.closest('[data-cancel],[data-rate],[data-supervisor-feedback]');
       if(!button)return;

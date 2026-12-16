@@ -138,7 +138,7 @@ async function api(request, env, url, ctx) {
     if (method === 'POST' && /\/api\/supervisor\/finance-document-access\/\d+$/.test(path)) return grantFinanceDocumentAccess(env,user,numberIn(path));
     if (method === 'DELETE' && /\/api\/supervisor\/finance-document-access\/\d+$/.test(path)) return revokeFinanceDocumentAccess(env,user,numberIn(path));
     if (method === 'GET' && /\/api\/supervisor\/documents\/\d+\/download$/.test(path)) return downloadDocument(request,env,user,numberIn(path));
-    if (method === 'GET' && path === '/api/supervisor/pending') return pending(env);
+    if (method === 'GET' && path === '/api/supervisor/pending') return pending(env,user);
     if (method === 'GET' && path === '/api/supervisor/staff') return staffDirectory(env);
     if (method === 'GET' && /\/api\/supervisor\/users\/\d+\/history$/.test(path)) return staffHistory(env,numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/users\/\d+\/approve$/.test(path)) return approve(env,user, numberIn(path));
@@ -952,11 +952,12 @@ async function join(request,env,user,eventId) {
   }else{
     try{await env.DB.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,?,?,'requested')").bind(eventId,role.id,user.id).run()}catch{return respond({error:'You already have an application for this event.'},409)}
   }
+  const firstRequest=!await env.DB.prepare("SELECT 1 FROM audit_log WHERE actor_user_id=? AND action='assignment.requested' LIMIT 1").bind(user.id).first();
   const warning=unavailable?'You marked yourself unavailable for this weekday. Your request was sent, but please confirm you can attend.':null;
   await email(env,user.id,'Shift request received: '+role.event_title,eventEmailBody('Your request has been received and is waiting for supervisor approval. You will receive another update when a decision has been made.',role,role.title),user.email);
   await notifyEventLeadership(env,eventId,'New shift request: '+role.event_title,eventEmailBody(user.name+' '+user.surname+' has requested the '+role.title+' role (Tier '+user.tier+'). Please review the request and roster availability in TroopCloud.',role,role.title),user.name+' '+user.surname+' requested '+role.title+'.');
   await audit(env,user,'assignment.requested','event',eventId,'Shift request submitted');
-  return respond({ok:true,warning});
+  return respond({ok:true,warning,firstRequest});
 }
 async function notifyStandbyForVacancy(env,eventId,roleId,event){
   
@@ -1104,7 +1105,14 @@ async function connectEventChat(request,env,user,eventId){if(!await chatMember(e
 async function crew(env,user,eventId){if(!await member(env,eventId,user.id)&&!await canManageEvent(env,user,eventId))return respond({error:'Join this event to view its crew.'},403);const result=await env.DB.prepare("SELECT u.id,u.name,u.surname,u.tier,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id WHERE a.event_id=? AND a.status='confirmed'").bind(eventId).all();return respond({crew:result.results});}
 async function peer(request,env,user,eventId){const body=await request.json(),event=await env.DB.prepare("SELECT status FROM events WHERE id=?").bind(eventId).first();if(!event||event.status!=='completed')return respond({error:'Peer feedback opens when an event is completed.'},400);if(!await member(env,eventId,user.id)||!await member(env,eventId,body.toUserId))return respond({error:'Feedback is limited to crew who worked this event.'},403);if(Number(body.toUserId)===user.id||!['trooper','needs_support'].includes(body.kind))return respond({error:'Choose a valid co-worker and feedback type.'},400);await env.DB.prepare("INSERT OR REPLACE INTO peer_feedback (event_id,from_user_id,to_user_id,kind) VALUES (?,?,?,?)").bind(eventId,user.id,body.toUserId,body.kind).run();await audit(env,user,'crew.peer_feedback','user',Number(body.toUserId),'Event '+eventId);return respond({ok:true});}
 async function supervisorFeedback(request,env,user,eventId){const body=await request.json(),rating=Number(body.rating),note=String(body.note||'').trim();const event=await env.DB.prepare('SELECT status,supervisor_id FROM events WHERE id=?').bind(eventId).first();if(!event||event.status!=='completed')return respond({error:'Supervisor feedback opens once the event is completed.'},400);if(!event.supervisor_id)return respond({error:'No event supervisor was assigned for this event.'},400);if(Number(event.supervisor_id)===Number(user.id))return respond({error:'You cannot rate yourself as the event supervisor.'},403);const eligible=user.role==='supervisor'||Boolean(await member(env,eventId,user.id));if(!eligible||!Number.isInteger(rating)||rating<1||rating>5)return respond({error:'Choose a rating from 1 to 5.'},400);await env.DB.prepare('INSERT OR REPLACE INTO supervisor_feedback (event_id,from_user_id,supervisor_user_id,rating,note) VALUES (?,?,?,?,?)').bind(eventId,user.id,event.supervisor_id,rating,note.slice(0,1000)).run();await audit(env,user,'supervisor.feedback','user',event.supervisor_id,'Event '+eventId);return respond({ok:true})}
-async function pending(env){const result=await env.DB.prepare("SELECT id,name,surname,mobile,email,created_at FROM users WHERE status='pending' ORDER BY created_at").all();return respond({users:result.results});}
+async function pending(env,user){
+  const owner=await isOwner(env,user);
+  const [users,request]=await Promise.all([
+    env.DB.prepare("SELECT id,name,surname,mobile,email,created_at FROM users WHERE status='pending' ORDER BY created_at").all(),
+    env.DB.prepare("SELECT 1 FROM shift_assignments a JOIN events e ON e.id=a.event_id WHERE a.status='requested' AND e.status='open' AND (e.supervisor_id=? OR ?=1) LIMIT 1").bind(user.id,Number(owner)).first()
+  ]);
+  return respond({users:users.results,hasShiftRequests:Boolean(request)});
+}
 async function approve(env,actor,id){const user=await env.DB.prepare("SELECT * FROM users WHERE id=? AND status='pending'").bind(id).first();if(!user)return respond({error:'Staff member not found.'},404);await env.DB.prepare("UPDATE users SET status='active' WHERE id=?").bind(id).run();await email(env,user.id,'Your TroopCloud account is approved','Your registration has been approved and your TroopCloud account is now active. Sign in to complete your profile, set your availability, enable notifications and request suitable roles from Upcoming Events.',user.email);await push(env,user.id,'Your TroopCloud account is approved','You can now sign in and select available event roles.','/');await audit(env,actor,'staff.approved','user',id,user.email);return respond({ok:true});}
 async function declinePendingStaff(env,actor,id){const user=await env.DB.prepare("SELECT id,name,email FROM users WHERE id=? AND role='staff' AND status='pending'").bind(id).first();if(!user)return respond({error:'Pending staff member not found.'},404);await env.DB.batch([env.DB.prepare('DELETE FROM notification_log WHERE user_id=?').bind(id),env.DB.prepare('DELETE FROM users WHERE id=?').bind(id)]);await audit(env,actor,'staff.declined','registration',null,'');await email(env,null,'Your TroopCloud registration','Thank you for your interest in TroopCloud. We are unable to approve your registration at this time. If you believe this is an error, please contact the TroopCloud team.',user.email,user.name);return respond({ok:true});}
 // Subqueries replace the old multi-way joins, which multiplied rows and were slow on larger directories.

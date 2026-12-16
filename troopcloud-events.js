@@ -158,7 +158,14 @@ document.addEventListener('click',async event=>{
 });
 document.addEventListener('click',event=>{if(!event.target.closest('#chatEmojiTray,#chatEmojiButton'))document.querySelector('#chatEmojiTray')?.classList.remove('open');if(!event.target.closest('[data-reaction-tray],[data-react-add]'))document.querySelectorAll('.chat-reaction-tray.open').forEach(tray=>tray.classList.remove('open'))});
 function showRouteLoading(label){if(document.querySelector('.route-loading'))return;shell('<section class="route-loading"><i></i><div><b>'+esc(label)+'</b><small>Getting the latest event information…</small></div></section>')}
-document.addEventListener('click',event=>{const target=event.target.closest('[data-event-details],[data-group]');if(!target)return;const label=target.hasAttribute('data-group')?'Opening crew chat':'Opening event';setTimeout(()=>{if(!document.querySelector('.event-detail,.event-chat'))showRouteLoading(label)},80)});
+document.addEventListener('click',event=>{
+  const target=event.target.closest('[data-event-details],[data-group]');
+  if(!target)return;
+  const label=target.hasAttribute('data-group')?'Opening crew chat':'Opening event';
+  setTimeout(()=>{
+    if(target.isConnected&&!document.querySelector('.event-detail,.event-chat'))showRouteLoading(label);
+  },80);
+});
 async function compressChatPhoto(file){
   if(!file||!file.type.startsWith('image/')||file.size<=1500000||!('createImageBitmap' in window))return file;
   try{

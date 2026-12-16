@@ -144,15 +144,19 @@ function notify(env, services, incidentId, recipients, subject, text, sendPush, 
   return Promise.all([...emailJobs,pushJob]);
 }
 
+function incidentLeadership(env, eventId) {
+  return env.DB.prepare(ACTIVE_SUPERVISORS+
+    " AND id IN ((SELECT supervisor_id FROM events WHERE id=?), (SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1))")
+    .bind(eventId).all();
+}
+
 async function notifyLeadership(env, services, incidentId, eventId, priority, origin) {
   const sendPush = urgent(priority);
-  const matches = eventId == null
-    ? (sendPush ? await env.DB.prepare(ACTIVE_SUPERVISORS).all() : {results:[]})
-    : await env.DB.prepare(ACTIVE_SUPERVISORS+
-      " AND id IN ((SELECT supervisor_id FROM events WHERE id=?), (SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1))")
-      .bind(eventId).all();
+  const {results} = eventId == null && sendPush
+    ? await env.DB.prepare(ACTIVE_SUPERVISORS).all()
+    : await incidentLeadership(env,eventId);
   const label = {critical:'Critical',high:'High',not_affecting:'Not affecting work',can_wait:'Can wait'}[priority];
-  await notify(env,services,incidentId,matches.results,label+' incident #'+incidentId,
+  await notify(env,services,incidentId,results,label+' incident #'+incidentId,
     'An incident needs your attention. Sign in to see the report.',sendPush,origin);
 }
 

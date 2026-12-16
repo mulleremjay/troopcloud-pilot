@@ -304,6 +304,19 @@ test('incident notifications use the correct audiences and incident targets',asy
   assert.ok(notifications.every(row=>row.target.view==='incident'&&row.target.incidentId===high));
 });
 
+test('lower-priority incidents without an event email only the Owner',async t=>{
+  const {db,create,delivered} = fixture(t,{push:true});
+  const labels = {not_affecting:'Not affecting work',can_wait:'Can wait'};
+  for (const [priority,label] of Object.entries(labels)) {
+    const id = await create({priority});
+    const rows = db.prepare("SELECT user_id,channel,subject,body FROM notification_log WHERE json_extract(body,'$.incidentId')=?").all(id);
+    assert.deepEqual(rows.map(row=>[row.user_id,row.channel,row.subject,JSON.parse(row.body).text]),[
+      [ids.owner,'email',label+' incident #'+id,'An incident needs your attention. Sign in to see the report.']
+    ]);
+  }
+  assert.deepEqual(delivered,[]);
+});
+
 test('cron escalates a critical unacknowledged incident only once',async t=>{
   const {db,create,request,cron,delivered} = fixture(t,{push:true});
   const old = await create({eventId:10,priority:'critical'});

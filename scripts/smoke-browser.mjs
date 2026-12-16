@@ -17,7 +17,8 @@ const events=[
 ];
 const shifts=[
   {event_id:1,hasImage:true,title:'Refined active shift',starts_at:'2027-01-15T10:00:00.000Z',role_title:'Guest services',status:'open',assignment_status:'confirmed',supervisor_id:91,is_supervisor:1,crew_peer_total:0,crew_rating_complete:0,supervisor_rating_complete:0},
-  {event_id:2,title:'Refined completed shift',starts_at:'2026-12-01T10:00:00.000Z',role_title:'Floor crew',status:'completed',assignment_status:'confirmed',supervisor_id:91,is_supervisor:1,crew_peer_total:1,crew_rating_complete:0,supervisor_rating_complete:0}
+  {event_id:2,title:'Refined completed shift',starts_at:'2026-12-01T10:00:00.000Z',role_title:'Floor crew',status:'completed',assignment_status:'confirmed',supervisor_id:91,is_supervisor:1,crew_peer_total:1,crew_rating_complete:0,supervisor_rating_complete:0},
+  {event_id:8,title:'Standby shift',starts_at:'2027-01-15T10:00:00.000Z',role_title:'Crew',status:'open',assignment_status:'standby'}
 ];
 const profile={id:91,name:'Sam',surname:'Supervisor',profile_completed:true,region:'Cape Town'};
 const staffUser={id:92,name:'Test',surname:'Crew',role:'staff',tier:1};
@@ -274,7 +275,10 @@ try{
   await page.locator('.tc-my-shifts .tc-shift-card').first().waitFor();
   assert.match(await page.locator('.tc-my-shifts').textContent()||'',/Refined active shift/);
   await assertEventCard(page,'.tc-my-shifts .tc-shift-card',1,shifts[0].title,96);
-  const activeShift=page.locator('.tc-shift-group-active .tc-shift-card');
+  const standbyCard=page.locator('.tc-shift-group-active .tc-shift-pending').filter({hasText:'Standby shift'});
+  await standbyCard.getByText('Standby',{exact:true}).waitFor();
+  await standbyCard.getByRole('button',{name:'Cancel',exact:true}).waitFor();
+  const activeShift=page.locator('.tc-shift-group-active .tc-shift-card').filter({hasText:shifts[0].title});
   const image=await activeShift.locator('img.event-art').elementHandle();
   const shiftTools=await page.locator('#tcShiftTools').elementHandle();
   const startsAt=new Date(Date.now()+7*86400000).toISOString();

@@ -207,6 +207,7 @@
 .manage-event-archive summary{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:20px 22px;cursor:pointer;list-style:none}
 .manage-event-archive summary::-webkit-details-marker{display:none}
 .manage-event-archive summary span{display:grid;gap:4px}
+.manage-event-archive summary .tc-shift-archive-meta{display:flex;align-items:center;gap:10px}
 .manage-event-archive summary b{font-size:20px}
 .manage-event-archive summary small{color:#a8c4df;font-size:12px}
 .manage-event-archive summary i{color:#81e2cc;font-size:22px;font-style:normal;transition:transform .2s ease}

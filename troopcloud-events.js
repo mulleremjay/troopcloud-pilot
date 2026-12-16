@@ -303,7 +303,19 @@ function myShiftGroups(shifts){
     {name:'Completed events',copy:'Feedback stays available after an event is completed.',key:'completed'},
     {name:'Other records',copy:'Cancelled or unconfirmed shift history.',key:'other'}
   ].map(group=>({...group,items:shifts.filter(shift=>statusFor(shift).group===group.key)})).filter(group=>group.items.length);
-  return groups.map(group=>'<section class="manage-block tc-shift-group tc-shift-group-'+group.key+'" data-shift-key="'+group.key+'"><div class="manage-block-head tc-shift-group-head"><div><span class="eyebrow">'+group.name.toUpperCase()+'</span><h3>'+group.name+'</h3><p>'+group.copy+'</p></div><span class="manage-count">'+group.items.length+' event'+(group.items.length===1?'':'s')+'</span></div><div class="tc-shift-list">'+group.items.map(card).join('')+'</div></section>').join('')||'<section class="manage-block tc-shift-empty" data-shift-key="empty"><span>✦</span><h3>No shifts yet</h3><p>Your requests and confirmed event work will appear here.</p></section>';
+  return groups.map(group=>{
+    const count='<span class="manage-count">'+group.items.length+' event'+(group.items.length===1?'':'s')+'</span>';
+    const cards='<div class="tc-shift-list">'+group.items.map(card).join('')+'</div>';
+    if(group.key==='completed'){
+      return '<details class="manage-event-archive tc-shift-group tc-shift-group-completed" data-shift-key="completed">'+
+        '<summary><span><b>'+group.name+'</b><small>'+group.copy+'</small></span>'+
+        '<span class="tc-shift-archive-meta">'+count+'<i aria-hidden="true">⌄</i></span></summary>'+
+        '<div class="manage-event-archive-body">'+cards+'</div></details>';
+    }
+    return '<section class="manage-block tc-shift-group tc-shift-group-'+group.key+'" data-shift-key="'+group.key+'">'+
+      '<div class="manage-block-head tc-shift-group-head"><div><span class="eyebrow">'+group.name.toUpperCase()+
+      '</span><h3>'+group.name+'</h3><p>'+group.copy+'</p></div>'+count+'</div>'+cards+'</section>';
+  }).join('')||'<section class="manage-block tc-shift-empty" data-shift-key="empty"><span>✦</span><h3>No shifts yet</h3><p>Your requests and confirmed event work will appear here.</p></section>';
 }
 
 function offerConfirmedShiftPush(view,shifts){

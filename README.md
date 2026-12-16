@@ -71,3 +71,5 @@ Bump `RELEASE_ID` in `release.mjs`, then run `bun install --frozen-lockfile`. Th
 5. Cancel a shift, complete an event, give peer and supervisor feedback.
 6. Check `notification_log` for the resulting email and push records.
 7. Before merging a release, run `bun install`; it prepares static assets and validates page references, service-worker shell references and JavaScript syntax.
+
+<!-- Build control: no application change. -->

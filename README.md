@@ -51,6 +51,10 @@ On a fresh development database, set `DEV_SETUP_ORIGIN` to the exact development
 
 Production sign-in uses the existing Owner account. Leave `DEV_SETUP_ORIGIN` unset on production. A fresh production database can be seeded from a clean, initialized development database before deployment, or recovered from an existing production backup.
 
+## Cleaning up test data before launch
+
+For an Owner-only launch reset, run **TroopCloud D1 maintenance** on `main`. Choose `launch_preview` for a read-only count or `launch_cleanup` and enter `KEEP OWNER` to run the cleanup. The workflow verifies the inventory, creates and verifies an encrypted D1 backup, clears the test records, and checks that the Owner and their files are preserved. If the D1 token lacks R2 access, configure `TROOPCLOUD_R2_CLEANUP_API_TOKEN` with object read and delete access to the TroopCloud bucket in GitHub Actions secrets.
+
 ## Releasing a new version
 
 Bump `RELEASE_ID` in `release.mjs`, then run `bun install --frozen-lockfile`. The build creates exactly one content-hashed JavaScript bundle and one content-hashed CSS bundle in `public/assets/`; those files are served immutable while `index.html` and `sw.js` stay revalidated. The service worker caches the hashed bundles first and retains a cached `index.html` fallback for an offline start.

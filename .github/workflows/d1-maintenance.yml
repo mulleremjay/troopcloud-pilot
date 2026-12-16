@@ -4,11 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Create a backup or apply the migrations
+        description: Back up, apply migrations, or clean launch test data
         type: choice
         options:
           - backup
           - apply
+          - launch_preview
+          - launch_cleanup
         default: backup
       backup_run_id:
         description: Run ID of the successful backup (apply only)
@@ -17,6 +19,10 @@ on:
         description: I downloaded the backup and verified it opens (apply only)
         type: boolean
         default: false
+      launch_confirmation:
+        description: Type KEEP OWNER to clear launch test data (launch_cleanup only)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -34,6 +40,16 @@ jobs:
     env:
       CLOUDFLARE_ACCOUNT_ID: '587d6707216c32b0dd713619d823a16c'
     steps:
+      - name: Confirm launch cleanup scope
+        if: inputs.operation == 'launch_cleanup'
+        env:
+          LAUNCH_CONFIRMATION: ${{ inputs.launch_confirmation }}
+        run: |
+          if [ "$LAUNCH_CONFIRMATION" != 'KEEP OWNER' ]; then
+            echo 'Type KEEP OWNER to clear test data while preserving the Owner.'
+            exit 1
+          fi
+
       - name: Validate backup run
         if: inputs.operation == 'apply'
         uses: actions/github-script@v7
@@ -77,8 +93,16 @@ jobs:
           bun-version: '1.4.4'
       - run: bun install --frozen-lockfile
 
+      - name: Preview launch cleanup
+        if: inputs.operation == 'launch_preview' || inputs.operation == 'launch_cleanup'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TROOPCLOUD_D1_API_TOKEN }}
+          TROOPCLOUD_R2_CLEANUP_API_TOKEN: ${{ secrets.TROOPCLOUD_R2_CLEANUP_API_TOKEN }}
+          TROOPCLOUD_LAUNCH_PLAN: ${{ runner.temp }}/troopcloud-launch-plan
+        run: bun scripts/launch-cleanup.mjs preview
+
       - name: Export and encrypt the production database
-        if: inputs.operation == 'backup'
+        if: inputs.operation == 'backup' || inputs.operation == 'launch_cleanup'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.TROOPCLOUD_D1_API_TOKEN }}
           BACKUP_PASSWORD: ${{ secrets.TROOPCLOUD_D1_BACKUP_PASSWORD }}
@@ -99,13 +123,21 @@ jobs:
           7z t -p"$BACKUP_PASSWORD" "$RUNNER_TEMP/troopcloud-d1-backup.7z"
 
       - name: Publish only the encrypted archive
-        if: inputs.operation == 'backup'
+        if: inputs.operation == 'backup' || inputs.operation == 'launch_cleanup'
         uses: actions/upload-artifact@v4
         with:
           name: troopcloud-d1-encrypted-backup
           path: ${{ runner.temp }}/troopcloud-d1-backup.7z
           if-no-files-found: error
           retention-days: 1
+
+      - name: Clear launch test data and verify the Owner
+        if: inputs.operation == 'launch_cleanup'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TROOPCLOUD_D1_API_TOKEN }}
+          TROOPCLOUD_R2_CLEANUP_API_TOKEN: ${{ secrets.TROOPCLOUD_R2_CLEANUP_API_TOKEN }}
+          TROOPCLOUD_LAUNCH_PLAN: ${{ runner.temp }}/troopcloud-launch-plan
+        run: bun scripts/launch-cleanup.mjs apply
 
       - name: Apply and verify the numbered migrations
         if: inputs.operation == 'apply'

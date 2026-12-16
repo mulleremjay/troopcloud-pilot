@@ -317,6 +317,33 @@ test('lower-priority incidents without an event email only the Owner',async t=>{
   assert.deepEqual(delivered,[]);
 });
 
+test('an assignment notifies only the new supervisor when someone else makes the change',async t=>{
+  const {env,create,request,delivered} = fixture(t,{push:true});
+  const id = await create({eventId:10,priority:'can_wait'});
+  env.BREVO_API_KEY = 'test';
+  env.BREVO_FROM_EMAIL = 'alerts@example.invalid';
+  const emails = [];
+  t.mock.method(globalThis,'fetch',async (_url,options)=>{
+    emails.push(JSON.parse(options.body));
+    return new Response(null,{status:202});
+  });
+  const assign = assignedTo => request(dashboard+'/'+id+'/assign',{user:'supervisor',body:{assignedTo}});
+  assert.equal((await assign('me')).status,200);
+  assert.equal((await assign(ids.disabled)).status,400);
+  assert.equal((await assign(ids.standbySupervisor)).status,200);
+  assert.equal((await assign(ids.standbySupervisor)).status,409);
+  assert.equal((await assign(ids.supervisor)).status,200);
+
+  const subject = 'Incident #'+id+' assigned to you';
+  const body = 'An incident has been assigned to you. Sign in to review it.';
+  const path = '/?view=incident&incidentId='+id;
+  assert.deepEqual(delivered.map(({to,title,body,url})=>[to,title,body,url]),[[ids.standbySupervisor,subject,body,path]]);
+  assert.deepEqual(emails.map(({to,subject,textContent})=>[to,subject,textContent]),[
+    [[{email:'standbySupervisor@example.invalid'}],subject,
+      'Hello, standbySupervisor,\n\n'+body+'\n\nView incident: https://troopcloud.test'+path+'\n\nKind regards,\nThe TroopCloud team']
+  ]);
+});
+
 test('cron escalates a critical unacknowledged incident only once',async t=>{
   const {db,create,request,cron,delivered} = fixture(t,{push:true});
   const old = await create({eventId:10,priority:'critical'});

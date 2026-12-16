@@ -307,7 +307,7 @@ async function incidentOptions(env, incident, services) {
 
 async function supervisorAction(env, user, incident, action, data, origin, services) {
   const {id} = incident, {respond} = services;
-  let statement, kind, body, reporterActivity, auditAction = action;
+  let statement, kind, body, reporterActivity, assigneeToNotify, auditAction = action;
   switch (action) {
     case 'acknowledge':
       statement = update(env,id,"status='acknowledged', acknowledged_at=CURRENT_TIMESTAMP, acknowledged_by=?",
@@ -346,14 +346,16 @@ async function supervisorAction(env, user, incident, action, data, origin, servi
       break;
     }
     case 'assign': {
-      const assignee = data.assignedTo === 'me' ? user.id : positiveId(data.assignedTo);
-      if (!assignee || !await env.DB.prepare(ACTIVE_SUPERVISORS+' AND id=?').bind(assignee).first()) {
+      const assigneeId = data.assignedTo === 'me' ? user.id : positiveId(data.assignedTo);
+      const assignee = assigneeId && await env.DB.prepare(ACTIVE_SUPERVISORS+' AND id=?').bind(assigneeId).first();
+      if (!assignee) {
         return respond({error:'Choose an active supervisor or assign the incident to yourself.'},400);
       }
-      statement = update(env,id,'assigned_to=?',[assignee],
-        "assigned_to IS NOT ? AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='supervisor' AND status='active')",[assignee,assignee]);
+      statement = update(env,id,'assigned_to=?',[assigneeId],
+        "assigned_to IS NOT ? AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='supervisor' AND status='active')",[assigneeId,assigneeId]);
       kind = 'assignment';
-      body = 'Assigned to supervisor #'+assignee+'.';
+      body = 'Assigned to supervisor #'+assigneeId+'.';
+      if (assigneeId !== user.id) assigneeToNotify = assignee;
       break;
     }
     case 'resolve': {
@@ -378,6 +380,10 @@ async function supervisorAction(env, user, incident, action, data, origin, servi
   }
   if (!await change(env,id,user.id,statement,kind,body,auditAction)) {
     return respond({error:'The incident has changed or the action does not apply to its current state.'},409);
+  }
+  if (assigneeToNotify) {
+    await services.defer(notify(env,services,id,[assigneeToNotify],'Incident #'+id+' assigned to you',
+      'An incident has been assigned to you. Sign in to review it.',true,origin));
   }
   if (reporterActivity) await services.defer(notifyReporter(env,services,incident,reporterActivity,origin));
   if (action === 'priority' && urgent(data.priority) && OPEN_STATUSES.includes(incident.status)) {

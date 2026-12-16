@@ -157,6 +157,59 @@ async function enablePush(status){
     return true;
   }catch(error){notice(error.message||'Could not set up notifications.');return false}
 }
+async function offerPushPrompt(anchor,message){
+  const user=state.user;
+  if(!anchor?.isConnected||!user||document.querySelector('#pushOptIn'))return;
+  const key='tc-push-opt-in:'+user.id;
+  const read=()=>{
+    try{return JSON.parse(localStorage.getItem(key)||'{}')||{}}
+    catch{return {count:3}}
+  };
+  const write=record=>{
+    try{localStorage.setItem(key,JSON.stringify(record));return true}catch{return false}
+  };
+  const allowed=record=>!(record.count>=3||record.until>Date.now());
+  if(!allowed(read()))return;
+  try{
+    const status=await devicePushStatus(true);
+    const record=read();
+    if(!anchor.isConnected||state.user!==user||document.querySelector('#pushOptIn')||!allowed(record))return;
+    if(status.mode==='on'||status.mode==='unsupported'||(status.mode==='off'&&!status.configured))return;
+    if(!write({...record,count:(Number(record.count)||0)+1}))return;
+    const card=document.createElement('section');
+    card.id='pushOptIn';
+    card.className='form-section';
+    const heading=document.createElement('h3'),copy=document.createElement('p'),actions=document.createElement('div');
+    heading.textContent='Get TroopCloud alerts';
+    copy.textContent=status.mode==='install'?pushHomeScreenGuide:status.mode==='blocked'?pushSettingsGuide:message;
+    actions.className='profile-action-row';
+    const dismiss=document.createElement('button');
+    dismiss.type='button';
+    dismiss.className='action outline';
+    dismiss.textContent='Not now';
+    dismiss.onclick=()=>{
+      write({...read(),until:Date.now()+7*24*60*60*1000});
+      card.remove();
+    };
+    if(status.mode==='off'){
+      const enable=document.createElement('button');
+      enable.type='button';
+      enable.className='action';
+      enable.textContent='Turn on';
+      enable.onclick=async()=>{
+        enable.disabled=dismiss.disabled=true;
+        if(await enablePush(status)){card.remove();return}
+        if(pushDeviceMode()==='blocked'){copy.textContent=pushSettingsGuide;enable.remove()}
+        else enable.disabled=false;
+        dismiss.disabled=false;
+      };
+      actions.append(enable);
+    }
+    actions.append(dismiss);
+    card.append(heading,copy,actions);
+    anchor.before(card);
+  }catch{}
+}
 function notificationSettings(){
   return '<section class="form-section" id="notificationSettings"><p><b>Notifications:</b> <span id="devicePushStatus" role="status">Checking this device…</span></p>'+
     '<p class="muted" id="devicePushHelp"></p><div class="profile-action-row"><button type="button" class="action" id="turnOnPush" disabled>Turn on</button>'+
@@ -323,7 +376,16 @@ function roleRow(){return '<div class="role-builder"><label>Role<input required 
 function createEventForm(){shell('<button class="back" id="back">← Back to events</button><section class="form-page"><div class="form-head"><h1>Create an event</h1><p>Create the whole staffing plan once: every role, tier and number of places. You will be assigned as the event supervisor.</p></div><form class="form-section" id="eventForm"><div class="form-grid"><label>Event name<input required name="title" placeholder="e.g. Summer Concert"></label><label>Venue<input required name="venue"></label><label class="full">Start date and time<input required type="datetime-local" name="startsAt"></label></div><h2>Roles and staffing</h2><p class="muted">Applicants are ranked by tier and request time for your approval.</p><div id="roleRows">'+roleRow()+'</div><button type="button" class="action outline" id="addRole">+ Add another role</button><br><br><button class="action">Create event and roles</button></form></section>');const rows=document.querySelector('#roleRows');document.querySelector('#back').onclick=home;document.querySelector('#addRole').onclick=()=>{rows.insertAdjacentHTML('beforeend',roleRow());bindRoleRemoval()};function bindRoleRemoval(){document.querySelectorAll('.remove-role').forEach(b=>b.onclick=()=>{if(rows.children.length>1)b.parentElement.remove();else notice('An event needs at least one role.')})}bindRoleRemoval();document.querySelector('#eventForm').onsubmit=async e=>{e.preventDefault();let f=new FormData(e.target),titles=f.getAll('roleTitle'),tiers=f.getAll('roleTier'),capacities=f.getAll('roleCapacity'),roles=titles.map((title,i)=>({title:title.trim(),tier:Number(tiers[i]),capacity:Number(capacities[i])})).filter(r=>r.title&&r.capacity>0);try{await api('/api/supervisor/events','POST',{title:f.get('title'),venue:f.get('venue'),startsAt:new Date(f.get('startsAt')).toISOString(),roles});notice('Event, roles and supervisor assignment created.');await load()}catch(x){notice(x.message)}}}
 async function editEvent(id){const e=state.events.find(x=>x.id==id);if(!e)return;const title=await tcPrompt('Update the event name.',{title:'Edit event',value:e.title,confirmLabel:'Next'});if(!title)return;const venue=await tcPrompt('Update the venue.',{title:'Edit event',value:e.venue,confirmLabel:'Next'});if(!venue)return;const startsAt=await tcPrompt('Use the format YYYY-MM-DDTHH:mm.',{title:'Edit event time',value:e.startsAt.slice(0,16),placeholder:'2026-12-31T19:00',confirmLabel:'Save event'});if(!startsAt)return;try{await api('/api/supervisor/events/'+id+'/update','POST',{title,venue,startsAt:new Date(startsAt).toISOString()});notice('Event updated.');await load()}catch(x){notice(x.message)}}
 async function cancelEvent(id){if(!await tcConfirm('Staff will no longer be able to select this event.',{title:'Cancel event',confirmLabel:'Cancel event',danger:true}))return;try{await api('/api/supervisor/events/'+id+'/status','POST',{status:'cancelled'});notice('Event cancelled.');await load()}catch(x){notice(x.message)}}
-async function join(eventId,roleId){try{const result=await api('/api/events/'+eventId+'/join','POST',{roleId:Number(roleId)});notice(result.warning?'Shift request sent. '+result.warning:'Shift request sent for supervisor approval.');await load()}catch(x){notice(x.message)}}
+async function join(eventId,roleId){
+  try{
+    const result=await api('/api/events/'+eventId+'/join','POST',{roleId:Number(roleId)});
+    notice(result.warning?'Shift request sent. '+result.warning:'Shift request sent for supervisor approval.');
+    await load();
+    if(result.firstRequest&&state.user?.role==='staff'&&state.view==='home'){
+      offerPushPrompt(document.querySelector('.event-list'),'Get an alert when your supervisor responds to your shift request.');
+    }
+  }catch(error){notice(error.message)}
+}
 async function cancel(eventId,lateCancelFrom){
   const late=lateCancelFrom!==undefined&&Number.isFinite(Number(lateCancelFrom))&&Date.now()>=Number(lateCancelFrom);
   const message=(late?'This will count as a late cancellation. ':'')+'Tell your supervisor why you need to cancel. This is optional.';

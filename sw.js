@@ -46,7 +46,7 @@ async function staleWhileRevalidate(event){
 }
 self.addEventListener('fetch',event=>{
   const request=event.request,url=new URL(request.url);
-  if(request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/'))return;
+  if(request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/')||url.pathname==='/dev/setup')return;
   if(request.mode==='navigate'){event.respondWith(navigate(event));return}
   if(/^\/assets\/app\.[a-f0-9]{16}\.(?:js|css)$/.test(url.pathname)){event.respondWith(cacheFirst(event));return}
   event.respondWith(staleWhileRevalidate(event));

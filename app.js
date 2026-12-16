@@ -365,7 +365,7 @@ async function mfaCodeFor(message){
 }
 
 const installSurface=()=>/Windows|Macintosh|Linux/i.test(navigator.userAgent)?'desktop':'phone';
-function auth(){resetScroll();root.innerHTML=h(['<div class="auth-wrap"><div class="auth-brand auth-lockup"><i class="auth-cloud" aria-hidden="true"></i><div class="auth-brand-copy"><strong>troop<span>cloud</span></strong><p>THE EVENT CREW OPERATING SYSTEM</p></div></div><div class="auth-card"><span class="eyebrow">Welcome back</span><h1>Great teams make great events.</h1><p class="muted">Select your shifts, stay connected and build a reputation you can be proud of.</p><div class="tabs"><button class="active" id="signInTab">Sign in</button><button id="registerTab">Join TroopCloud</button></div><div id="authBody"></div><div class="divider"></div><button class="back" id="ownerSetup">Set up the first supervisor account</button></div><button class="install-link" id="installApp">⌄ Install TroopCloud on this ',installSurface(),'</button><p class="auth-foot">Built for people who make events happen. <button class="privacy-link" id="authPrivacyNotice" type="button">Privacy notice</button></p></div>']);requestAnimationFrame(resetScroll);loginForm();document.querySelector('#signInTab').onclick=loginForm;document.querySelector('#registerTab').onclick=verifiedRegisterForm;document.querySelector('#ownerSetup').onclick=setupForm;document.querySelector('#authPrivacyNotice').onclick=privacyNotice;bindInstall()}
+function auth(){resetScroll();root.innerHTML=h(['<div class="auth-wrap"><div class="auth-brand auth-lockup"><i class="auth-cloud" aria-hidden="true"></i><div class="auth-brand-copy"><strong>troop<span>cloud</span></strong><p>THE EVENT CREW OPERATING SYSTEM</p></div></div><div class="auth-card"><span class="eyebrow">Welcome back</span><h1>Great teams make great events.</h1><p class="muted">Select your shifts, stay connected and build a reputation you can be proud of.</p><div class="tabs"><button class="active" id="signInTab">Sign in</button><button id="registerTab">Join TroopCloud</button></div><div id="authBody"></div></div><button class="install-link" id="installApp">⌄ Install TroopCloud on this ',installSurface(),'</button><p class="auth-foot">Built for people who make events happen. <button class="privacy-link" id="authPrivacyNotice" type="button">Privacy notice</button></p></div>']);requestAnimationFrame(resetScroll);loginForm();document.querySelector('#signInTab').onclick=loginForm;document.querySelector('#registerTab').onclick=verifiedRegisterForm;document.querySelector('#authPrivacyNotice').onclick=privacyNotice;bindInstall()}
 
 const loginTurnstileWidgets=new WeakMap();
 let loginTurnstileLoader=null;
@@ -435,7 +435,33 @@ function loginForm(){tabs('signInTab');document.querySelector('#authBody').inner
     submit.removeAttribute('aria-busy');
   }
 };document.querySelector('#forgotPassword').onclick=passwordResetRequest;passwordControls()}
-function setupForm(){document.querySelector('#authBody').innerHTML=h(['<form id="setupForm"><p class="muted">This is available only once. Use the bootstrap key saved as a Cloudflare secret.</p><label class="field">Name<input required name="name"></label><label class="field">Surname<input required name="surname"></label><label class="field">Mobile number<input required name="mobile"></label><label class="field">Email address<input required type="email" name="email"></label><label class="field">Password<span class="password-entry"><input required minlength="10" type="password" name="password"><button type="button" class="password-visibility" id="showSetupPassword" aria-label="Show password" aria-pressed="false">◉</button></span></label><label class="field">Bootstrap key<input required type="password" name="bootstrapKey"></label><button class="action">Create supervisor account</button></form>']);const setup=document.querySelector('#setupForm');setup.onsubmit=async e=>{e.preventDefault();try{let d=await api('/api/setup','POST',Object.fromEntries(new FormData(e.target)));notice(d.message);loginForm()}catch(x){notice(x.message)}};passwordControls()}
+function setupForm(){
+  root.innerHTML='<section class="form-page"><div class="form-head"><h1>Set up the first supervisor account</h1>'+
+    '<p>Use the Bootstrap key configured for this development environment.</p></div>'+
+    '<form class="form-section" id="setupForm"><label class="field">Name<input required name="name"></label>'+
+    '<label class="field">Surname<input required name="surname"></label><label class="field">Mobile number<input required type="tel" name="mobile"></label>'+
+    '<label class="field">Email address<input required type="email" name="email"></label>'+
+    '<label class="field">Password<span class="password-entry"><input required minlength="10" type="password" name="password" autocomplete="new-password">'+
+    '<button type="button" class="password-visibility" id="showSetupPassword" aria-label="Show password" aria-pressed="false"></button></span></label>'+
+    '<label class="field">Bootstrap key<input required type="password" name="bootstrapKey"></label>'+
+    '<div class="form-actions"><button class="action" type="submit">Create supervisor account</button><a class="back" href="/">Back to sign in</a></div></form></section>';
+  const form=root.querySelector('#setupForm'),submit=form.querySelector('button[type="submit"]');
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    submit.disabled=true;
+    try{
+      const {message}=await api('/api/dev/setup','POST',Object.fromEntries(new FormData(form)));
+      history.replaceState(null,'','/');
+      auth();
+      notice(message);
+    }catch(error){
+      notice(error.message);
+    }finally{
+      submit.disabled=false;
+    }
+  };
+  passwordControls();
+}
 function tabs(id){document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.id===id))}
 async function load(){const [profile,d]=await Promise.all([api('/api/profile'),api('/api/events')]);saveOfflineShifts(profile.shifts);if(!profile.profile.profile_completed){manageProfile(profile.profile);return}state.events=d.events;if(!openIncidentLink())home()}
 function deploymentRecoveryScreen(attempt){root.innerHTML=h(['<section class="form-page tc-deployment-recovery"><div class="form-head"><div class="logo"><i>✦</i>TroopCloud</div><span class="tc-recovery-spinner" aria-hidden="true"></span><h1>Updating TroopCloud…</h1><p>We are safely reconnecting your dashboard. Your account remains signed in.</p><small>Connection check ',String(attempt),' of 3</small></div></section>'])}
@@ -762,6 +788,10 @@ async function restoreSession(){
 
 (async()=>{
   try{
+    if(location.pathname==='/dev/setup'){
+      setupForm();
+      return;
+    }
     const resetToken=new URLSearchParams(location.search).get('reset');
     if(resetToken){
       auth();

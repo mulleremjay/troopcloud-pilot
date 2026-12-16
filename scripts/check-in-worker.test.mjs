@@ -71,8 +71,57 @@ function fixture(t, {
     headers: { Cookie: 'tc_session='+token, 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined
   }),env,{});
-  return { db, request, addSupervisor };
+  return { db, env, request, addSupervisor };
 }
+
+const devOrigin = 'https://dev.troopcloud.test';
+const productionOrigin = 'https://troopcloud.test';
+const bootstrapKey = 'test-only bootstrap key';
+const firstSupervisor = {name:'Dev',surname:'Owner',email:'dev-owner@example.invalid',
+  mobile:'0821234567',password:'development test password',bootstrapKey};
+
+function setupRequest(env, origin, path, body, headers={}) {
+  return worker.fetch(new Request(origin+path,{
+    method:body ? 'POST' : 'GET',headers,body:body ? JSON.stringify(body) : undefined
+  }),env,{});
+}
+
+test('first supervisor setup is unavailable on production and at the old API path', async t=>{
+  const {db,env} = fixture(t);
+  env.BOOTSTRAP_KEY=bootstrapKey;
+  assert.equal((await setupRequest(env,productionOrigin,'/dev/setup')).status,404);
+  assert.equal((await setupRequest(env,productionOrigin,'/api/dev/setup',firstSupervisor)).status,404);
+  assert.equal((await setupRequest(env,productionOrigin,'/api/setup',firstSupervisor)).status,404);
+  env.DEV_SETUP_ORIGIN=devOrigin;
+  assert.equal((await setupRequest(env,productionOrigin,'/dev/setup')).status,404);
+  assert.equal((await setupRequest(env,productionOrigin,'/api/dev/setup',firstSupervisor)).status,404);
+  assert.equal((await setupRequest(env,devOrigin,'/api/setup',firstSupervisor)).status,404);
+  assert.equal(db.prepare("SELECT COUNT(*) AS total FROM users WHERE role='supervisor'").get().total,0);
+});
+
+test('development setup serves its page and creates only one supervisor with the Bootstrap key', async t=>{
+  const {db,env} = fixture(t);
+  env.DEV_SETUP_ORIGIN=devOrigin;
+  env.ASSETS={fetch:async request=>{
+    assert.equal(request.url,devOrigin+'/');
+    return new Response('<main>TroopCloud</main>',{headers:{'Content-Type':'text/html'}});
+  }};
+  assert.equal((await setupRequest(env,devOrigin,'/dev/setup')).status,404);
+  env.BOOTSTRAP_KEY=bootstrapKey;
+  const page=await setupRequest(env,devOrigin,'/dev/setup');
+  assert.equal(page.status,200);
+  assert.match(page.headers.get('Cache-Control'),/no-store/);
+  const post=(body,headers)=>setupRequest(env,devOrigin,'/api/dev/setup',body,headers);
+  assert.equal((await post({...firstSupervisor,bootstrapKey:'wrong'})).status,403);
+  assert.equal((await post(firstSupervisor,{Origin:productionOrigin})).status,403);
+  const responses=await Promise.all([
+    post(firstSupervisor),
+    post({...firstSupervisor,email:'other-owner@example.invalid'})
+  ]);
+  assert.deepEqual(responses.map(response=>response.status).sort(),[201,403]);
+  assert.deepEqual(db.prepare("SELECT status,tier FROM users WHERE role='supervisor'").all().map(row=>[row.status,row.tier]),[['active',3]]);
+  assert.equal((await post({...firstSupervisor,email:'third-owner@example.invalid'})).status,403);
+});
 
 test('confirmed staff can check in with no stored venue location', async t => {
   const { db, request } = fixture(t);

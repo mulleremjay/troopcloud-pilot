@@ -636,6 +636,7 @@ try{
   await signIn.context().clearCookies({name:'tc_session'});
   await signIn.reload();
   await signIn.locator('#loginForm').waitFor();
+  assert.equal(await signIn.getByRole('button',{name:'Set up the first supervisor account'}).count(),0);
   assert.equal(await signIn.evaluate(()=>localStorage.getItem('troopcloud_offline_shift_brief')),null);
   await signIn.getByRole('button',{name:'Join TroopCloud',exact:true}).click();
   const registration=signIn.locator('#registerForm');

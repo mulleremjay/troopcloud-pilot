@@ -3,6 +3,53 @@
 .manage-workspace-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin:6px 0 26px}
 .manage-workspace-head h2{margin:5px 0 7px;font-size:clamp(28px,3vw,38px);letter-spacing:-1.5px}
 .manage-workspace-head p{margin:0;color:#a8c4df;line-height:1.5}
+.manage-header-controls,
+.manage-header-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.manage-header-controls {
+  flex-direction: column;
+}
+
+.manage-header-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.form-page.supervisor-incidents-page {
+  max-width: 960px;
+}
+
+.supervisor-incidents-page .incident-stats {
+  grid-template-columns: repeat(6,minmax(0,1fr));
+}
+
+.incident-queue .incident-details {
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  margin: 14px 0;
+}
+
+.incident-queue-status,
+#moreIncidents {
+  margin-top: 14px;
+}
+
+.event-incident-link {
+  font-size: 13px;
+  margin: 8px 0;
+}
+
+@media (max-width:800px) {
+  .manage-header-actions {
+    justify-content: flex-start;
+  }
+
+  .supervisor-incidents-page .incident-stats {
+    grid-template-columns: repeat(3,minmax(0,1fr));
+  }
+}
 .manage-summary{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .manage-summary span,.manage-count{display:inline-flex;align-items:center;gap:5px;padding:8px 10px;border:1px solid rgba(109,184,232,.32);border-radius:999px;color:#b8d2e9;background:rgba(22,70,108,.28);font-size:11px;font-weight:700;white-space:nowrap}
 .manage-summary b{color:#7de6cd;font-size:14px}

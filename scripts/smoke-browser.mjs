@@ -36,6 +36,7 @@ notificationHistory[0].target={view:'event',eventId:1};
 notificationHistory[1].target={view:'roster',eventId:1};
 const unexpectedApi=[],notFound=[];
 const incidents=[];
+const supervisorIncidents=[];
 const incidentText=value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
 let documentReads=0;
 const testEmail='turnstile@example.invalid',testPassword='correct test password';
@@ -100,6 +101,59 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/profile')return json(response,{profile,shifts,rating:{attendance:4.8,readiness:4.7,service:4.9},recognition:2,supervisorFeedback:{average:4.6,responses:7}});
     if(url.pathname==='/api/events')return json(response,{events});
     if(url.pathname==='/api/my-shifts')return json(response,{shifts});
+    if(url.pathname==='/api/supervisor/incidents/counts'){
+      const eventId=Number(url.searchParams.get('eventId'));
+      const active=supervisorIncidents.filter(incident=>['open','acknowledged','in_progress'].includes(incident.status)&&
+        (!eventId||incident.event_id===eventId));
+      return json(response,{open:active.length,critical:active.filter(incident=>incident.priority==='critical').length});
+    }
+    if(url.pathname==='/api/supervisor/incidents'){
+      const param=name=>url.searchParams.get(name);
+      const records=supervisorIncidents.filter(incident=>(!param('eventId')||incident.event_id===Number(param('eventId')))&&
+        (!param('priority')||incident.priority===param('priority'))&&(!param('category')||incident.category===param('category')));
+      const count=state=>records.filter(incident=>incident.status===state).length;
+      const statuses=param('status')?.split(',')||(param('openOnly')==='false'?
+        ['open','acknowledged','in_progress','resolved','cancelled']:['open','acknowledged','in_progress']);
+      const order=['critical','high','not_affecting','can_wait'];
+      const rows=records.filter(incident=>statuses.includes(incident.status)).sort((a,b)=>
+        order.indexOf(a.priority)-order.indexOf(b.priority)||a.created_at.localeCompare(b.created_at)||a.id-b.id);
+      return json(response,{incidents:rows,events:events.slice(0,2),nextOffset:null,overview:{
+        open:count('open'),acknowledged:count('acknowledged'),inProgress:count('in_progress'),resolvedToday:count('resolved'),
+        averageAcknowledgeSeconds:records.some(row=>row.status==='acknowledged')?120:null,
+        averageResolveSeconds:records.some(row=>row.status==='resolved')?600:null
+      }});
+    }
+    const superviseIncident=url.pathname.match(/^\/api\/supervisor\/incidents\/(\d+)\/(options|acknowledge|assign|resolve)$/);
+    if(superviseIncident){
+      const incident=supervisorIncidents.find(item=>item.id===Number(superviseIncident[1]));
+      const action=superviseIncident[2];
+      if(action==='options')return json(response,{supervisors:[user],crew:[staffUser]});
+      const body=JSON.parse(await readRequest(request));
+      let update;
+      if(action==='acknowledge'){
+        incident.status='acknowledged';
+        incident.acknowledged_at=new Date().toISOString();
+        update='Incident acknowledged.';
+      }
+      if(action==='assign'){
+        assert.equal(body.assignedTo,'me');
+        incident.assigned_to=user.id;
+        incident.assignee=user;
+        update='Assigned to supervisor #'+user.id+'.';
+      }
+      if(action==='resolve'){
+        assert.equal(body.fixedByUserId,staffUser.id);
+        assert.equal(body.resolution,'Replaced the loose barrier clamp.');
+        incident.fixed_by_user_id=body.fixedByUserId;
+        incident.fixedBy=staffUser;
+        incident.status='resolved';
+        incident.resolved_at=new Date().toISOString();
+        incident.resolution=body.resolution;
+        update=body.resolution;
+      }
+      incident.timeline.push({body:update,author:user,created_at:new Date().toISOString()});
+      return json(response,{ok:true});
+    }
     if(url.pathname==='/api/incidents'&&request.method==='POST'){
       const body=JSON.parse(await readRequest(request));
       const id=incidents.length+1;
@@ -115,7 +169,7 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/incidents/mine')return json(response,{incidents,nextBefore:null});
     const incidentRoute=url.pathname.match(/^\/api\/incidents\/(\d+)(?:\/(notes|reopen|photo))?$/);
     if(incidentRoute){
-      const incident=incidents.find(item=>item.id===Number(incidentRoute[1]));
+      const incident=[...incidents,...supervisorIncidents].find(item=>item.id===Number(incidentRoute[1]));
       if(!incident)return json(response,{error:'Incident not found.'},404);
       const action=incidentRoute[2];
       if(action==='photo'&&request.method==='POST'){
@@ -137,7 +191,9 @@ const server=createServer(async(request,response)=>{
       if(action==='reopen'){
         incident.status='open';
         incident.resolved_at=null;
-        incident.timeline.push({body:'Incident reopened.',created_at:now});
+        incident.resolution=null;
+        incident.fixedBy=null;
+        incident.timeline.push({body:'Incident reopened.',author:incident.id>=71?user:staffUser,created_at:now});
         return json(response,{ok:true,status:'open'});
       }
       return json(response,{incident});
@@ -649,6 +705,79 @@ try{
   await staffPage.goto(origin+'/?view=incident&incidentId=2');
   await staffPage.getByRole('heading',{name:'Spare radio charger',exact:true}).waitFor();
   assert.equal(await staffPage.getByRole('button',{name:'Reopen',exact:true}).count(),0);
+
+  const reportedAt=minutes=>new Date(Date.now()-minutes*60000).toISOString();
+  const supervisorReport=(id,title,priority,event,minutes,status='open')=>({
+    id,title,priority,status,event_id:event.id,event_title:event.title,category:'safety',
+    reporter:{...staffUser,mobile:'0821234567'},reported_by:staffUser.id,location:'Main entrance',
+    description:'The queue barrier needs attention.',created_at:reportedAt(minutes),assigned_to:null,
+    timeline:[{body:'Incident reported.',author:staffUser,created_at:reportedAt(minutes)}]
+  });
+  supervisorIncidents.push(
+    supervisorReport(73,'Loose queue sign','high',events[0],40),
+    supervisorReport(72,'New critical report','critical',events[1],20),
+    {...supervisorReport(71,'Queue barrier','critical',events[0],35),hasPhoto:true},
+    {...supervisorReport(74,'Spare gate fixed','can_wait',events[0],70,'resolved'),resolved_at:reportedAt(60)}
+  );
+  const supervisorPage=await browser.newPage();
+  await supervisorPage.addInitScript(()=>Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:()=>Promise.resolve({})}}));
+  supervisorPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
+  await supervisorPage.goto(origin+'/index.html');
+  const openQueue=supervisorPage.getByRole('button',{name:'Incidents (3 open · 2 critical)',exact:true});
+  await openQueue.locator('..').getByRole('button',{name:'Operations centre',exact:true}).waitFor();
+  await supervisorPage.locator('[data-view="supervisor"]').click();
+  await supervisorPage.locator('.manage-workspace-head').getByRole('button',{name:'Operations centre',exact:true}).waitFor();
+  await supervisorPage.locator('.manage-workspace-head').getByRole('button',{name:'Incidents (3 open · 2 critical)',exact:true}).click();
+  const supervisorQueue=supervisorPage.locator('.incident-queue');
+  await supervisorQueue.getByRole('heading',{name:'Loose queue sign'}).waitFor();
+  assert.deepEqual(await supervisorQueue.getByRole('heading').allTextContents(),['Queue barrier','New critical report','Loose queue sign']);
+  const summary=supervisorPage.getByRole('region',{name:'Incident summary'});
+  assert.equal(await summary.getByText('Resolved today',{exact:true}).locator('..').locator('b').textContent(),'1');
+  const filters=supervisorPage.locator('#incidentFilters');
+  await filters.getByLabel('Priority',{exact:true}).selectOption({label:'Critical'});
+  await supervisorQueue.getByRole('heading',{name:'New critical report'}).waitFor();
+  assert.equal(await supervisorQueue.getByRole('heading').count(),2);
+  await filters.getByLabel('Event',{exact:true}).selectOption({label:events[0].title});
+  await supervisorQueue.getByRole('button',{name:/Open incident #71/}).waitFor();
+  assert.equal(await supervisorQueue.getByRole('heading').count(),1);
+  await supervisorQueue.getByRole('button',{name:/Open incident #71/}).click();
+  await supervisorPage.getByRole('img',{name:'Photo attached to incident #71'}).waitFor();
+  const wa=await supervisorPage.getByRole('link',{name:'WhatsApp',exact:true}).getAttribute('href');
+  assert.equal(new URL(wa).searchParams.get('text'),"Hi Test, about the incident 'Queue barrier' (TroopCloud #71) at Open board event: ");
+  assert.equal(await supervisorPage.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:+27821234567');
+
+  const confirmSupervisorAction=async (action,title=action)=>{
+    await supervisorPage.getByRole('button',{name:action,exact:true}).click();
+    await supervisorPage.getByRole('dialog',{name:title,exact:true}).getByRole('button',{name:title,exact:true}).click();
+  };
+  await confirmSupervisorAction('Acknowledge');
+  await supervisorPage.locator('.tc-status-chip').filter({hasText:/^Acknowledged$/}).waitFor();
+  await confirmSupervisorAction('Assign to me');
+  await supervisorPage.locator('#incidentDetail').getByText('Sam Supervisor',{exact:true}).first().waitFor();
+  await supervisorPage.getByRole('button',{name:'Resolve',exact:true}).click();
+  const resolution=supervisorPage.getByRole('form',{name:'Resolve incident'});
+  await resolution.getByLabel('Resolution note').fill('Replaced the loose barrier clamp.');
+  await resolution.getByLabel('Fixed by',{exact:true}).selectOption({label:'Test Crew'});
+  await resolution.getByRole('button',{name:'Resolve incident',exact:true}).click();
+  await supervisorPage.getByRole('dialog',{name:'Resolve incident'}).getByRole('button',{name:'Resolve incident',exact:true}).click();
+  await supervisorPage.locator('.tc-status-chip').filter({hasText:/^Resolved$/}).waitFor();
+  await supervisorPage.locator('.incident-details dd').filter({hasText:/^Test Crew$/}).waitFor();
+  await confirmSupervisorAction('Reopen');
+  await supervisorPage.locator('.incident-timeline').getByText('Incident reopened.',{exact:true}).waitFor();
+
+  await supervisorPage.getByRole('button',{name:/Back to Incidents/}).click();
+  assert.equal(await filters.getByLabel('Event',{exact:true}).inputValue(),'1');
+  assert.equal(await filters.getByLabel('Priority',{exact:true}).inputValue(),'critical');
+  await supervisorPage.getByRole('button',{name:/Back to Manage/}).click();
+  const managedEvent=supervisorPage.locator('.manage-event-card').filter({hasText:events[0].title});
+  await managedEvent.getByRole('button',{name:'Roster',exact:true}).click();
+  await supervisorPage.getByRole('link',{name:'2 open incidents',exact:true}).click();
+  assert.equal(await filters.getByLabel('Event',{exact:true}).inputValue(),'1');
+  await supervisorPage.getByRole('button',{name:/Back to roster/}).click();
+  await supervisorPage.getByRole('button',{name:/Supervisor tools/}).click();
+  await managedEvent.getByRole('button',{name:'Event details',exact:true}).click();
+  await supervisorPage.getByRole('link',{name:'2 open incidents',exact:true}).click();
+  assert.equal(await filters.getByLabel('Event',{exact:true}).inputValue(),'1');
 
   await page.waitForTimeout(100);
   assert.deepEqual(unexpectedApi,[], 'unexpected API requests');

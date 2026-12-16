@@ -224,6 +224,42 @@ test('the supervisor dashboard filters rows and metrics together',async t=>{
   assert.equal((await request(dashboard+'?status=invented',{user:'supervisor'})).status,400);
 });
 
+test('supervisor queue sorts oldest within priority and keeps summaries, choices and reasons available',async t=>{
+  const {db,create,request} = fixture(t);
+  const first = await create({eventId:10,priority:'critical',title:'First critical report'});
+  const second = await create({eventId:10,priority:'critical',title:'Second critical report'});
+  const high = await create({priority:'high'});
+  const resolved = await create({eventId:10,priority:'can_wait'});
+  db.prepare("UPDATE incidents SET created_at=datetime('now','-1 day') WHERE id=?").run(first);
+  db.prepare("UPDATE incidents SET status='resolved',created_at=datetime('now','-10 minutes'),"+
+    " acknowledged_at=datetime('now','-5 minutes'),resolved_at=CURRENT_TIMESTAMP WHERE id=?").run(resolved);
+  const read = async path => (await (await request(dashboard+path,{user:'supervisor'})).json());
+  assert.deepEqual(await read('/counts'),{open:3,critical:2});
+  assert.deepEqual(await read('/counts?eventId=10'),{open:2,critical:2});
+  assert.equal((await request(dashboard+'/counts')).status,403);
+  let data = await read('?eventId=10&status=open');
+  assert.deepEqual(data.incidents.map(row=>row.id),[first,second]);
+  assert.equal(data.incidents[0].reporter.name,'reporter');
+  assert.equal(data.incidents[0].reporter.mobile,undefined);
+  assert.deepEqual(data.events,[{id:10,title:'Cup &amp; Final'}]);
+  assert.equal(data.overview.resolvedToday,1);
+  assert.equal(data.overview.averageAcknowledgeSeconds,300);
+  assert.equal(data.overview.averageResolveSeconds,600);
+  assert.equal(data.counts.byStatus.resolved,0);
+  data = await read('');
+  assert.deepEqual(data.incidents.map(row=>row.id),[first,second,high]);
+
+  const choices = await read('/'+first+'/options');
+  assert.deepEqual(choices.crew.map(person=>person.id),[ids.reporter]);
+  assert.deepEqual(choices.supervisors.map(person=>person.id).sort(),[ids.owner,ids.supervisor,ids.standbySupervisor]);
+  assert.equal((await request(dashboard+'/'+first+'/options')).status,403);
+  const priority = reason => request(dashboard+'/'+first+'/priority',{user:'supervisor',body:{priority:'high',reason}});
+  assert.equal((await priority(' ')).status,400);
+  assert.equal((await priority('Venue backup restored.')).status,200);
+  const {incident} = await (await request(api+'/'+first)).json();
+  assert.match(incident.timeline.at(-1).body,/Venue backup restored\./);
+});
+
 test('incident notifications use the correct audiences and incident targets',async t=>{
   const {db,create,request,delivered} = fixture(t,{push:true});
   const usersNotified = (channel,id) => db.prepare('SELECT user_id FROM notification_log WHERE channel=? AND json_extract(body,?)=? ORDER BY user_id')

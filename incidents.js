@@ -12,7 +12,11 @@ const SELECT_INCIDENT = 'SELECT i.*, e.title AS event_title FROM incidents i LEF
 const LATEST = ' LEFT JOIN incident_updates latest ON latest.id=(SELECT MAX(id) FROM incident_updates WHERE incident_id=i.id)';
 const SELECT_SUMMARY = 'SELECT i.*, e.title AS event_title, latest.id AS latest_id, latest.kind AS latest_kind,' +
   ' latest.body AS latest_body, latest.created_at AS latest_at FROM incidents i LEFT JOIN events e ON e.id=i.event_id' + LATEST;
-const INCIDENT_ORDER = " ORDER BY CASE i.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'not_affecting' THEN 2 ELSE 3 END, i.created_at DESC, i.id DESC";
+const SUPERVISOR_SUMMARY = 'SELECT i.*, e.title AS event_title, latest.id AS latest_id, latest.kind AS latest_kind,' +
+  ' latest.body AS latest_body, latest.created_at AS latest_at, reporter.name AS reporter_name, reporter.surname AS reporter_surname,' +
+  ' assignee.name AS assignee_name, assignee.surname AS assignee_surname FROM incidents i LEFT JOIN events e ON e.id=i.event_id' +
+  ' LEFT JOIN users reporter ON reporter.id=i.reported_by LEFT JOIN users assignee ON assignee.id=i.assigned_to' + LATEST;
+const INCIDENT_ORDER = " ORDER BY CASE i.priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'not_affecting' THEN 2 ELSE 3 END, datetime(i.created_at), i.id";
 const ACTIVE_SUPERVISORS = "SELECT id,name,email FROM users WHERE role='supervisor' AND status='active'";
 const ESCALATION_DUE = "status='open' AND priority='critical' AND acknowledged_at IS NULL AND escalated_at IS NULL" +
   " AND datetime(COALESCE((SELECT created_at FROM incident_updates WHERE incident_id=incidents.id AND kind='reopen' ORDER BY id DESC LIMIT 1),created_at))<=datetime('now','-10 minutes')";
@@ -73,8 +77,8 @@ async function detail(env, incident, user, services) {
     'SELECT iu.*, u.name, u.surname FROM incident_updates iu LEFT JOIN users u ON u.id=iu.user_id WHERE iu.incident_id=? ORDER BY iu.id'
   ).bind(incident.id).all();
   const people = await env.DB.prepare(
-    'SELECT id,name,surname,mobile,role,status FROM users WHERE id IN (?,?)'
-  ).bind(incident.reported_by, incident.assigned_to).all();
+    'SELECT id,name,surname,mobile,role,status FROM users WHERE id IN (?,?,?)'
+  ).bind(incident.reported_by, incident.assigned_to, incident.fixed_by_user_id).all();
   const reporter = people.results.find(row => row.id === incident.reported_by);
   const assignee = people.results.find(row => row.id === incident.assigned_to);
   const reporterView = incident.reported_by === user.id;
@@ -82,6 +86,7 @@ async function detail(env, incident, user, services) {
     ...summary(incident),
     reporter:person(reporter, user.role === 'supervisor'),
     assignee:person(assignee, reporterView && assignee?.role === 'supervisor' && assignee.status === 'active'),
+    fixedBy:person(people.results.find(row => row.id === incident.fixed_by_user_id),false),
     timeline:timeline.map(({name,surname,...update}) => ({
       ...update,
       body:escapeText(update.body),
@@ -205,28 +210,41 @@ function dashboardFilter(params) {
     (priority !== null && !PRIORITIES.includes(priority)) || (category !== null && !CATEGORIES.has(category)) ||
     (openOnly !== null && !['true','false','1','0'].includes(openOnly))) return null;
   const selectedStatuses = statuses.length ? statuses : (openOnly === 'false' || openOnly === '0' ? STATUSES : OPEN_STATUSES);
-  const conditions = ['i.status IN ('+selectedStatuses.map(() => '?').join(',')+')'];
-  const bindings = [...selectedStatuses];
+  const conditions = [], bindings = [];
   for (const [field,value] of [['priority',priority],['event_id',eventId],['category',category]]) {
     if (value !== null) {
       conditions.push('i.'+field+'=?');
       bindings.push(value);
     }
   }
-  return {where:' WHERE '+conditions.join(' AND '),bindings};
+  const statusCondition = 'i.status IN ('+selectedStatuses.map(() => '?').join(',')+')';
+  return {
+    where:' WHERE '+[statusCondition,...conditions].join(' AND '),
+    bindings:[...selectedStatuses,...bindings],
+    summaryWhere:conditions.length ? ' WHERE '+conditions.join(' AND ') : '',
+    summaryBindings:bindings
+  };
 }
+
+const INCIDENT_TIMES = 'AVG(unixepoch(i.acknowledged_at)-unixepoch(i.created_at)) AS averageAcknowledgeSeconds,'+
+  ' AVG(unixepoch(i.resolved_at)-unixepoch(i.created_at)) AS averageResolveSeconds';
 
 async function dashboard(env, params, services) {
   const filter = dashboardFilter(params);
   const limit = params.has('limit') ? positiveId(params.get('limit')) : 50;
   const offset = params.has('offset') && params.get('offset') !== '0' ? positiveId(params.get('offset')) : 0;
   if (!filter || !limit || limit > 100 || offset === null) return services.respond({error:'Invalid incident filter or page.'},400);
-  const {where,bindings} = filter;
-  const [rows,counts,times] = await env.DB.batch([
-    env.DB.prepare(SELECT_SUMMARY+where+INCIDENT_ORDER+' LIMIT ? OFFSET ?').bind(...bindings,limit+1,offset),
+  const {where,bindings,summaryWhere,summaryBindings} = filter;
+  const [rows,counts,times,overview,events] = await env.DB.batch([
+    env.DB.prepare(SUPERVISOR_SUMMARY+where+INCIDENT_ORDER+' LIMIT ? OFFSET ?').bind(...bindings,limit+1,offset),
     env.DB.prepare('SELECT i.status,i.priority,COUNT(*) AS total FROM incidents i'+where+' GROUP BY i.status,i.priority').bind(...bindings),
-    env.DB.prepare('SELECT AVG(unixepoch(i.acknowledged_at)-unixepoch(i.created_at)) AS averageAcknowledgeSeconds,'+
-      ' AVG(unixepoch(i.resolved_at)-unixepoch(i.created_at)) AS averageResolveSeconds FROM incidents i'+where).bind(...bindings)
+    env.DB.prepare('SELECT '+INCIDENT_TIMES+' FROM incidents i'+where).bind(...bindings),
+    env.DB.prepare("SELECT COUNT(CASE WHEN i.status='open' THEN 1 END) AS open,"+
+      " COUNT(CASE WHEN i.status='acknowledged' THEN 1 END) AS acknowledged,"+
+      " COUNT(CASE WHEN i.status='in_progress' THEN 1 END) AS inProgress,"+
+      " COUNT(CASE WHEN i.status='resolved' AND date(i.resolved_at,'+2 hours')=date('now','+2 hours') THEN 1 END) AS resolvedToday,"+
+      INCIDENT_TIMES+' FROM incidents i'+summaryWhere).bind(...summaryBindings),
+    env.DB.prepare('SELECT id,title FROM events WHERE id IN (SELECT event_id FROM incidents WHERE event_id IS NOT NULL) ORDER BY title COLLATE NOCASE,id').bind()
   ]);
   const byStatus = Object.fromEntries(STATUSES.map(value => [value,0]));
   const byPriority = Object.fromEntries(PRIORITIES.map(value => [value,0]));
@@ -235,11 +253,37 @@ async function dashboard(env, params, services) {
     byPriority[row.priority] += row.total;
   }
   return services.respond({
-    incidents:rows.results.slice(0,limit).map(summary),
+    incidents:rows.results.slice(0,limit).map(({reporter_name,reporter_surname,assignee_name,assignee_surname,...row}) => ({
+      ...summary(row),
+      reporter:person({id:row.reported_by,name:reporter_name,surname:reporter_surname},false),
+      assignee:row.assigned_to == null ? null : person({id:row.assigned_to,name:assignee_name,surname:assignee_surname},false)
+    })),
     counts:{byStatus,byPriority},
     ...times.results[0],
+    overview:overview.results[0],
+    events:events.results.map(event => ({id:event.id,title:escapeText(event.title)})),
     nextOffset:rows.results.length>limit?offset+limit:null
   });
+}
+
+async function dashboardCounts(env, params, services) {
+  const event = params.get('eventId');
+  const eventId = event === null ? null : positiveId(event);
+  if (event !== null && !eventId) return services.respond({error:'Invalid event.'},400);
+  const query = "SELECT COUNT(*) AS open,COUNT(CASE WHEN priority='critical' THEN 1 END) AS critical"+
+    ' FROM incidents WHERE status IN '+OPEN_SQL+(eventId ? ' AND event_id=?' : '');
+  return services.respond(await env.DB.prepare(query).bind(...(eventId ? [eventId] : [])).first());
+}
+
+async function incidentOptions(env, incident, services) {
+  const [supervisors,crew] = await env.DB.batch([
+    env.DB.prepare("SELECT id,name,surname FROM users WHERE role='supervisor' AND status='active' ORDER BY name,surname,id").bind(),
+    incident.event_id
+      ? env.DB.prepare("SELECT DISTINCT u.id,u.name,u.surname FROM users u JOIN shift_assignments a ON a.user_id=u.id"+
+        " WHERE a.event_id=? AND a.status='confirmed' ORDER BY u.name,u.surname,u.id").bind(incident.event_id)
+      : env.DB.prepare("SELECT id,name,surname FROM users WHERE role='staff' AND status='active' ORDER BY name,surname,id").bind()
+  ]);
+  return services.respond({supervisors:supervisors.results.map(row => person(row,false)),crew:crew.results.map(row => person(row,false))});
 }
 
 async function supervisorAction(env, user, incident, action, data, origin, services) {
@@ -272,12 +316,16 @@ async function supervisorAction(env, user, incident, action, data, origin, servi
       }
       break;
     }
-    case 'priority':
+    case 'priority': {
       if (!PRIORITIES.includes(data.priority)) return respond({error:'Choose a valid priority.'},400);
+      const label = 'Priority changed from '+incident.priority+' to '+data.priority+'.';
+      const reason = inputText(data.reason,2000-label.length-1,data.reason === undefined ? 0 : 1);
+      if (reason == null) return respond({error:'Enter a reason for the priority change.'},400);
       statement = update(env,id,'priority=?',[data.priority],'priority<>? AND priority=?',[data.priority,incident.priority]);
       kind = 'priority';
-      body = 'Priority changed from '+incident.priority+' to '+data.priority+'.';
+      body = reason ? label+'\n'+reason : label;
       break;
+    }
     case 'assign': {
       const assignee = data.assignedTo === 'me' ? user.id : positiveId(data.assignedTo);
       if (!assignee || !await env.DB.prepare(ACTIVE_SUPERVISORS+' AND id=?').bind(assignee).first()) {
@@ -415,15 +463,17 @@ export async function routeIncidents(request, env, user, url, services) {
   const supervisorRoute = path === '/api/supervisor/incidents' || path.startsWith('/api/supervisor/incidents/');
   if (supervisorRoute && user.role !== 'supervisor') return respond({error:'Supervisor access is required.'},403);
   const match = path.match(supervisorRoute
-    ? /^\/api\/supervisor\/incidents\/(\d+)\/(acknowledge|status|priority|assign|resolve)$/
+    ? /^\/api\/supervisor\/incidents\/(\d+)\/(acknowledge|status|priority|assign|resolve|options)$/
     : /^\/api\/incidents\/(\d+)(?:\/(notes|reopen|photo))?$/);
   const collection = path === '/api/incidents' && method === 'POST';
   const own = path === '/api/incidents/mine' && method === 'GET';
   const all = path === '/api/supervisor/incidents' && method === 'GET';
+  const counts = path === '/api/supervisor/incidents/counts' && method === 'GET';
   const id = match ? positiveId(match[1]) : null;
   const action = match?.[2];
-  const record = id && (method === 'GET' ? !action || action === 'photo' : method === 'POST' && Boolean(action));
-  if (!collection && !own && !all && !record) return respond({error:'Not found.'},404);
+  const record = id && (method === 'GET' ? !action || action === 'photo' || action === 'options' :
+    method === 'POST' && Boolean(action) && action !== 'options');
+  if (!collection && !own && !all && !counts && !record) return respond({error:'Not found.'},404);
   const photoUpload = action === 'photo' && method === 'POST';
   const bucket = photoUpload ? 'incident-photo' : method === 'GET' ? 'incident-read' : 'incident-write';
   if (await services.tooMany(env,request,bucket,photoUpload?6:method==='GET'?120:60,60,String(user.id))) {
@@ -433,8 +483,10 @@ export async function routeIncidents(request, env, user, url, services) {
   if (collection) return create(request,env,user,origin,services);
   if (own) return mine(env,user,searchParams,services);
   if (all) return dashboard(env,searchParams,services);
+  if (counts) return dashboardCounts(env,searchParams,services);
   const incident = await env.DB.prepare(SELECT_INCIDENT+' WHERE i.id=?').bind(id).first();
   if (!incident || (user.role !== 'supervisor' && incident.reported_by !== user.id)) return respond({error:'Incident not found.'},404);
+  if (action === 'options') return incidentOptions(env,incident,services);
   if (method === 'GET') return action === 'photo' ? photoFile(env,incident,services) : detail(env,incident,user,services);
   if (photoUpload) return uploadPhoto(request,env,user,incident,services);
   if (action === 'reopen') return reopen(env,user,incident,origin,services);

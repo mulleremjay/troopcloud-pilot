@@ -21,6 +21,7 @@ const shifts=[
 ];
 const profile={id:91,name:'Sam',surname:'Supervisor',profile_completed:true,region:'Cape Town'};
 const staffUser={id:92,name:'Test',surname:'Crew',role:'staff',tier:1};
+const managedStaff={...staffUser,status:'active',email:'staff@example.invalid',region:'Cape Town'};
 const now=new Date().toISOString();
 const supervisorTodayShift={id:1,hasImage:true,starts_at:now,assignment_status:'confirmed',is_supervisor:1};
 const todayShift={id:4,hasImage:true,title:'Unfenced shift',venue:'Harbour Hall',starts_at:now,assignment_status:'confirmed',is_supervisor:0,role_title:'Crew'};
@@ -98,7 +99,14 @@ const server=createServer(async(request,response)=>{
       return json(response,{notifications,nextBefore:all&&matching.length>limit?notifications.at(-1).id:null});
     }
     if(url.pathname==='/api/supervisor/pending')return json(response,{users:[]});
-    if(url.pathname==='/api/supervisor/staff')return json(response,{staff:[]});
+    if(url.pathname==='/api/supervisor/staff')return json(response,{staff:[managedStaff]});
+    if(url.pathname==='/api/supervisor/users/92/history')return json(response,{staff:managedStaff,shifts:[]});
+    if(url.pathname==='/api/supervisor/users/92/tier'&&request.method==='POST'){
+      const chunks=[];
+      for await(const chunk of request)chunks.push(chunk);
+      managedStaff.tier=JSON.parse(Buffer.concat(chunks).toString()).tier;
+      return json(response,{ok:true});
+    }
     if(/^\/api\/events\/(1|4)\/image$/.test(url.pathname)){
       response.writeHead(200,{'Content-Type':'image/svg+xml'});
       response.end(photo);
@@ -169,6 +177,12 @@ try{
   await assertEventCard(page,'.event-list .event-upcoming',1,events[0].title,96);
   await page.locator('[data-view="supervisor"]').click();
   await assertEventCard(page,'.manage-event-card',1,events[0].title,96);
+  await page.locator('#manageStaffDirectory summary').click();
+  await page.getByRole('button',{name:'Open Test Crew staff profile',exact:true}).click();
+  await page.locator('#manageStaffTierForm select[name="tier"]').selectOption('4');
+  await page.getByRole('button',{name:'Save tier',exact:true}).click();
+  await page.locator('.manage-profile-metrics').getByText('Tier 4',{exact:true}).waitFor();
+  assert.equal(await page.locator('#notice').textContent(),'Tier Changed');
   await page.locator('[data-view="home"]').click();
 
   await page.locator('#createEvent').click();

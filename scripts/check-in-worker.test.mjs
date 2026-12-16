@@ -227,3 +227,56 @@ test('the request overlap check uses explicit ends instead of the four-hour fall
   db.prepare('UPDATE events SET ends_at=? WHERE id=?').run(at(2.5),eventId);
   assert.equal((await request('/api/events/101/join',{roleId:101})).status,200);
 });
+
+test('only confirmed staff cancellations within 24 hours count as late', async t => {
+  for(const {label,startsIn,callIn,status,late} of [
+    {label:'inside the call time window',startsIn:30,callIn:23,status:'confirmed',late:1},
+    {label:'outside the start time window',startsIn:25,callIn:null,status:'confirmed',late:0},
+    {label:'requested shift inside the window',startsIn:2,callIn:null,status:'requested',late:0}
+  ]){
+    await t.test(label,async subtest=>{
+      const {db,request,addSupervisor}=fixture(subtest,{startsInMs:startsIn*3600000});
+      const supervisor=addSupervisor(2);
+      db.prepare('UPDATE events SET supervisor_id=2,call_time=? WHERE id=?').run(callIn===null?null:new Date(Date.now()+callIn*3600000).toISOString(),eventId);
+      db.prepare('UPDATE shift_assignments SET status=? WHERE event_id=? AND user_id=?').run(status,eventId,userId);
+      const before=(await (await request('/api/my-shifts')).json()).shifts[0];
+      assert.equal(before.lateCancelFrom!==null&&before.lateCancelFrom<=Date.now(),Boolean(late));
+      const response=await request('/cancel',{reason:'Test cancellation'});
+      assert.equal(response.status,200);
+      assert.equal((await response.json()).lateCancel,Boolean(late));
+      const row=db.prepare('SELECT status,cancelled_at,late_cancel FROM shift_assignments WHERE event_id=? AND user_id=?').get(eventId,userId);
+      assert.equal(row.status,'cancelled');
+      assert.ok(Date.parse(row.cancelled_at)>0);
+      assert.equal(row.late_cancel,late);
+      const notice=db.prepare('SELECT subject FROM notification_log WHERE user_id=2 ORDER BY id DESC LIMIT 1').get();
+      assert.equal(notice.subject,late?'LATE CANCELLATION: Check-in test':'Shift cancelled: Check-in test');
+      const history='/api/supervisor/users/1/history';
+      assert.equal((await (await request(history,undefined,supervisor)).json()).staff.late_cancellations,late);
+      assert.equal((await (await request('/api/supervisor/reports',undefined,supervisor)).json()).staff[0].late_cancellations,late);
+      if(late){
+        assert.equal((await request('/join',{roleId:100})).status,200);
+        assert.equal((await (await request(history,undefined,supervisor)).json()).staff.late_cancellations,1);
+        assert.equal(db.prepare('SELECT late_cancel FROM shift_assignments WHERE event_id=? AND user_id=?').get(eventId,userId).late_cancel,0);
+      }
+    });
+  }
+});
+
+test('supervisor removals and account disabling do not count as late cancellations', async t => {
+  for(const action of ['remove','disable']){
+    await t.test(action,async subtest=>{
+      const {db,request,addSupervisor}=fixture(subtest,{startsInMs:3600000});
+      const supervisor=addSupervisor(2);
+      const assignment=db.prepare('SELECT id FROM shift_assignments WHERE event_id=? AND user_id=?').get(eventId,userId);
+      const path=action==='remove'?'/api/supervisor/assignments/'+assignment.id+'/remove':'/api/supervisor/users/1/status';
+      const response=await request(path,action==='remove'?{reason:'Test removal'}:{status:'disabled'},supervisor);
+      assert.equal(response.status,200);
+      const row=db.prepare('SELECT status,cancelled_at,late_cancel FROM shift_assignments WHERE id=?').get(assignment.id);
+      assert.equal(row.status,'cancelled');
+      assert.ok(row.cancelled_at);
+      assert.equal(row.late_cancel,0);
+      const history=await (await request('/api/supervisor/users/1/history',undefined,supervisor)).json();
+      assert.equal(history.staff.late_cancellations,0);
+    });
+  }
+});

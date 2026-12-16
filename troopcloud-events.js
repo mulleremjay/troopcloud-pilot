@@ -273,7 +273,7 @@ function myShiftGroups(shifts){
     const status=statusFor(shift),supervisorId=Number(shift.supervisor_id||0),canCancel=['confirmed','requested'].includes(String(shift.assignment_status||'').toLowerCase())&&new Date(shift.starts_at).getTime()>Date.now()&&status.group==='active',canRateSupervisor=status.group==='completed'&&Number(shift.is_supervisor)!==1&&supervisorId>0&&supervisorId!==Number(state.user.id),missingSupervisor=status.group==='completed'&&Number(shift.is_supervisor)!==1&&!supervisorId,crewPeers=Number(shift.crew_peer_total||0),crewComplete=Number(shift.crew_rating_complete)===1,supervisorComplete=Number(shift.supervisor_rating_complete)===1;
     const crewAction=status.group==='completed'&&crewPeers>0?(crewComplete?'<button class="action outline tc-rating-complete" disabled>Crew feedback complete</button>':'<button class="action outline" data-rate="'+shift.event_id+'">Rate crew</button>'):'';
     const supervisorAction=canRateSupervisor?(supervisorComplete?'<button class="action outline tc-rating-complete" disabled>Leadership rating complete</button>':'<button class="action outline" data-supervisor-feedback="'+shift.event_id+'">Rate leadership</button>'):missingSupervisor?'<span class="tc-rating-unavailable">No supervisor assigned</span>':'';
-    const action=status.group==='completed'?crewAction+supervisorAction:canCancel?'<button class="action outline" data-cancel="'+shift.event_id+'">Cancel</button>':'';
+    const action=status.group==='completed'?crewAction+supervisorAction:canCancel?'<button class="action outline" data-cancel="'+shift.event_id+'"'+(Number.isFinite(shift.lateCancelFrom)?' data-late-cancel-from="'+shift.lateCancelFrom+'"':'')+'>Cancel</button>':'';
     return '<article class="manage-event-card tc-shift-card tc-shift-'+status.tone+'" data-shift-key="'+Number(shift.event_id)+'-'+Number(shift.is_supervisor||0)+'"><header class="event-card-header">'+eventCardHeading({id:shift.event_id,hasImage:shift.hasImage},'<div class="tc-shift-copy"><span class="eyebrow tc-shift-eyebrow">'+esc(shift.role_title||'Event crew')+'</span><h3 class="event-card-title">'+esc(shift.title)+'</h3><p>'+formatWhen(shift.starts_at)+'</p></div>')+'<span class="manage-event-status tc-shift-status '+status.tone+'">'+status.label+'</span></header><div class="tc-shift-actions">'+action+'</div></article>';
   };
   const groups=[
@@ -293,7 +293,7 @@ async function myShifts(){
     document.querySelector('.tc-shift-groups').addEventListener('click',event=>{
       const button=event.target.closest('[data-cancel],[data-rate],[data-supervisor-feedback]');
       if(!button)return;
-      if(button.dataset.cancel)cancel(button.dataset.cancel);
+      if(button.dataset.cancel)cancel(button.dataset.cancel,button.dataset.lateCancelFrom);
       if(button.dataset.rate)rateCrew(button.dataset.rate);
       if(button.dataset.supervisorFeedback)supervisorFeedbackForm(button.dataset.supervisorFeedback);
     });

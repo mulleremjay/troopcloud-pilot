@@ -38,7 +38,7 @@ async function openManagedStaffProfile(member){
       button.disabled=true;
       try{
         await api('/api/supervisor/users/'+staff.id+'/tier','POST',{tier});
-        notice('Tier Changed');
+        notice('Tier changed.');
         await openManagedStaffProfile({...staff,tier});
       }catch(error){
         notice(error.message);

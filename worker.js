@@ -115,6 +115,7 @@ async function api(request, env, url, ctx) {
   if (method === 'GET' && /\/api\/events\/\d+\/crew$/.test(path)) return crew(env, user, eventId);
   if (method === 'POST' && /\/api\/events\/\d+\/peer-feedback$/.test(path)) return peer(request, env, user, eventId);
   if (method === 'POST' && /\/api\/events\/\d+\/supervisor-feedback$/.test(path)) return supervisorFeedback(request,env,user,eventId);
+  if (method === 'GET' && /^\/api\/supervisor\/events\/\d+\/attendance\.csv$/.test(path)) return attendanceCsv(env,user,eventId);
   if (user.role === 'supervisor') {
     const eventManagementRoute=/^\/api\/supervisor\/events\/\d+(?:\/(?:roster|crew-contacts|supervisor|update|roles|assign|checkin-location|image|remind|status|complete|ratings|attendance|chat-mute))?$/.test(path);
     const assignmentManagementRoute=/^\/api\/supervisor\/assignments\/\d+\/(?:approve|decline|standby|promote|remove)$/.test(path);
@@ -1222,6 +1223,45 @@ function hasCheckinLocation(event){
   const isCoordinateValue=value=>(typeof value==='number'||(typeof value==='string'&&value.trim()!==''))&&Number.isFinite(Number(value));
   return [event.checkin_lat,event.checkin_lng,event.checkin_radius_m].every(isCoordinateValue)
     && Number(event.checkin_radius_m)>0;
+}
+function csvCell(value){
+  const text=String(value??'');
+  const safe=/^(?:\s*[=+\-@]|\t)/.test(text)?"'"+text:text;
+  return '"'+safe.replace(/"/g,'""')+'"';
+}
+async function attendanceCsv(env,user,eventId){
+  if(user.role!=='supervisor'||(!await canManageEvent(env,user,eventId)&&!await hasFinanceDocumentAccess(env,user))){
+    return respond({error:'Only the event supervisor, an Owner/Co-owner or a finance administrator can export attendance.'},403);
+  }
+  const event=await env.DB.prepare('SELECT title,starts_at FROM events WHERE id=?').bind(eventId).first();
+  if(!event)return respond({error:'Event not found.'},404);
+  const {results}=await env.DB.prepare("SELECT u.name,u.surname,r.title role_title,u.tier,CASE WHEN a.status='requested' AND w.assignment_id IS NOT NULL THEN 'standby' ELSE a.status END assignment_status,t.status attendance_status,t.checked_in_at,t.checked_out_at FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.event_id=? ORDER BY u.surname,u.name,u.id").bind(eventId).all();
+  const formatter=new Intl.DateTimeFormat('en-ZA',{
+    timeZone:'Africa/Johannesburg',year:'numeric',month:'2-digit',day:'2-digit',
+    hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'
+  });
+  const localTime=value=>{
+    const time=databaseTimeMillis(value);
+    if(!Number.isFinite(time))return '';
+    const parts=Object.fromEntries(formatter.formatToParts(time).map(part=>[part.type,part.value]));
+    return parts.year+'-'+parts.month+'-'+parts.day+' '+parts.hour+':'+parts.minute+':'+parts.second;
+  };
+  const header='Name,Surname,Role,Tier,Assignment status,Attendance,Checked in,Checked out,Hours worked';
+  const rows=results.map(row=>[
+    row.name,row.surname,row.role_title,row.tier,row.assignment_status,row.attendance_status,
+    localTime(row.checked_in_at),localTime(row.checked_out_at),attendanceHours(row.checked_in_at,row.checked_out_at)?.toFixed(2)
+  ].map(csvCell).join(','));
+  const date=eventDayKey(event.starts_at)||'event-'+eventId;
+  const filename=safeFileName(event.title)+' - '+date+'.csv';
+  const title=event.title.replace(/[\x00-\x1f\x7f/\\]/g,'_');
+  const unicodeName=encodeURIComponent(title+' - '+date+'.csv').replace(/['()*]/g,char=>'%'+char.charCodeAt(0).toString(16).toUpperCase());
+  await audit(env,user,'attendance.exported','event',eventId,'Attendance CSV');
+  return new Response('\uFEFF'+[header,...rows].join('\r\n')+'\r\n',{headers:{
+    'Content-Type':'text/csv; charset=utf-8',
+    'Content-Disposition':'attachment; filename="'+filename+'"; filename*=UTF-8\'\''+unicodeName,
+    'Cache-Control':'no-store',
+    'X-Content-Type-Options':'nosniff'
+  }});
 }
 async function staffCheckIn(request,env,user,eventId){
   

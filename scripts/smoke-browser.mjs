@@ -206,6 +206,9 @@ try{
   const rosterResponse=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/supervisor/events/1/roster');
   await page.getByRole('button',{name:'Open roster',exact:true}).click();
   assert.equal((await rosterResponse).status(),200);
+  const attendanceDownload=page.getByRole('link',{name:'Download attendance (CSV)',exact:true});
+  await attendanceDownload.waitFor();
+  assert.equal(await attendanceDownload.getAttribute('href'),'/api/supervisor/events/1/attendance.csv');
   const suggestion=page.locator('[data-assign-suggestion="0"]');
   try{
     await suggestion.waitFor();

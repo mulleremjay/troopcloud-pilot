@@ -280,3 +280,35 @@ test('supervisor removals and account disabling do not count as late cancellatio
     });
   }
 });
+
+test('attendance CSV checks access, escapes formulas and exports Johannesburg timestamps',async t=>{
+  const {db,request,addSupervisor}=fixture(t,{staffTier:4});
+  const owner=addSupervisor(2),supervisor=addSupervisor(3),coOwner=addSupervisor(4),finance=addSupervisor(5),unrelated=addSupervisor(6);
+  db.exec("INSERT INTO owner_access (user_id,role,granted_by) VALUES (4,'co_owner',2)");
+  db.exec("INSERT INTO finance_document_access (user_id,granted_by) VALUES (5,2)");
+  db.prepare("UPDATE events SET supervisor_id=3,title='Festival',starts_at='2027-01-15T22:30:00.000Z' WHERE id=?").run(eventId);
+  db.prepare('UPDATE users SET name=?,surname=? WHERE id=?').run('=SUM(1,2)','+Team',userId);
+  db.prepare('UPDATE event_roles SET title=? WHERE id=100').run('-A "quoted" role');
+  db.prepare("INSERT INTO users (id,name,surname,mobile,email,password_hash,password_salt) VALUES (7,?,?,'','other@example.invalid','','')").run('@Crew','\tOther');
+  db.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,100,7,'cancelled')").run(eventId);
+  db.prepare("INSERT INTO attendance (event_id,user_id,status,recorded_by,checked_in_at,checked_out_at) VALUES (?,?,'checked_in',3,'2027-01-15 22:30:00','2027-01-16T01:00:00.000Z')").run(eventId,userId);
+
+  const path='/api/supervisor/events/'+eventId+'/attendance.csv';
+  assert.equal((await request(path)).status,403);
+  assert.equal((await request(path,undefined,unrelated)).status,403);
+  for(const token of [owner,supervisor,coOwner,finance]){
+    const response=await request(path,undefined,token);
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('content-type'),'text/csv; charset=utf-8');
+    assert.match(response.headers.get('content-disposition'),/^attachment; filename="Festival - 2027-01-16\.csv"/);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    const bytes=Buffer.from(await response.arrayBuffer());
+    assert.deepEqual([...bytes.subarray(0,3)],[239,187,191]);
+    const csv=bytes.subarray(3).toString('utf8');
+    assert.ok(csv.startsWith('Name,Surname,Role,Tier,Assignment status,Attendance,Checked in,Checked out,Hours worked\r\n'));
+    assert.ok(csv.includes('"\'=SUM(1,2)","\'+Team","\'-A ""quoted"" role","4","confirmed","checked_in","2027-01-16 00:30:00","2027-01-16 03:00:00","2.50"'));
+    assert.ok(csv.includes('"\'@Crew","\'\tOther"'));
+  }
+  const audited=db.prepare("SELECT actor_user_id FROM audit_log WHERE action='attendance.exported' AND target_type='event' AND target_id=? ORDER BY actor_user_id").all(eventId);
+  assert.deepEqual(audited.map(row=>row.actor_user_id),[2,3,4,5]);
+});

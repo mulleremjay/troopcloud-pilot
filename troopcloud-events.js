@@ -15,7 +15,7 @@ const supervisorPhone=value=>{const digits=String(value||'').replace(/\D/g,'');r
 function eventCard(e){const date=new Date(e.startsAt),roles=e.roles.map(r=>{
   const assignmentStatus=e.myStatus&&!e.canRejoin?e.myStatus:null;
   const needsTier=!assignmentStatus&&state.user.role==='staff'&&Number(state.user.tier)<Number(r.tier);
-  const reason=assignmentStatus?(assignmentStatus==='requested'?'Request pending':assignmentStatus==='confirmed'?'Already confirmed':'Request unavailable'):r.assigned>=r.capacity?'Role full':'';
+  const reason=assignmentStatus?shiftStatusLabel(assignmentStatus,'Request unavailable'):r.assigned>=r.capacity?'Role full':'';
   const action=needsTier?
     '<button type="button" class="action outline" data-role-tier-info="'+Number(r.tier)+'">Needs Tier '+Number(r.tier)+'</button>':
     '<button class="action" '+(assignmentStatus?'data-assignment-status="'+esc(assignmentStatus)+'" ':'')+(reason?'disabled ':'')+'aria-label="'+esc(reason||'Request '+r.title)+'" title="'+esc(reason||'Request this role')+'" data-join="'+r.id+'" data-event="'+e.id+'">'+esc(reason||'Request')+'</button>';
@@ -265,9 +265,9 @@ function myShiftGroups(shifts){
     const eventStatus=String(shift.status||'').toLowerCase(),assignment=String(shift.assignment_status||'').toLowerCase();
     if(eventStatus==='completed')return {label:'Completed',tone:'complete',group:'completed'};
     if(eventStatus==='cancelled'||assignment==='cancelled')return {label:'Cancelled',tone:'cancelled',group:'other'};
-    if(assignment==='declined')return {label:'Not selected',tone:'cancelled',group:'other'};
-    if(assignment==='standby')return {label:'Standby',tone:'pending',group:'active'};
-    if(assignment==='requested')return {label:'Awaiting approval',tone:'pending',group:'active'};
+    if(assignment==='declined')return {label:shiftStatusLabel(assignment),tone:'cancelled',group:'other'};
+    if(assignment==='standby')return {label:shiftStatusLabel(assignment),tone:'pending',group:'active'};
+    if(assignment==='requested')return {label:shiftStatusLabel(assignment),tone:'pending',group:'active'};
     return {label:'Confirmed',tone:'confirmed',group:'active'};
   };
   const card=shift=>{

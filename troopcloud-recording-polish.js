@@ -1,13 +1,10 @@
 /* Recording-confirmed display refinements. Does not alter navigation or app data. */
 (()=>{
   const root=document.querySelector('#app');
-  const statuses={
-    requested:['Awaiting approval','is-pending'],
-    pending:['Awaiting approval','is-pending'],
-    confirmed:['Confirmed',''],
-    declined:['Declined','is-cancelled'],
-    cancelled:['Cancelled','is-cancelled']
-  };
+  const tones=new Map([
+    ['requested','is-pending'],['pending','is-pending'],['standby','is-pending'],
+    ['confirmed',''],['declined','is-cancelled'],['cancelled','is-cancelled']
+  ]);
   const friendlyDate=value=>value.replace(/(\d{4})[/-](\d{1,2})[/-](\d{1,2}),?\s+(\d{1,2}):(\d{2})(?::\d{2})?/,(match,year,month,day,hour,minute)=>{
     const date=new Date(Number(year),Number(month)-1,Number(day),Number(hour),Number(minute));
     if(Number.isNaN(date.getTime()))return match;
@@ -15,10 +12,10 @@
   });
   const styleStatus=node=>{
     const raw=node.textContent.trim().toLowerCase();
-    if(!statuses[raw]||node.dataset.tcStatus)return;
-    const [label,tone]=statuses[raw];
+    if(!tones.has(raw)||node.dataset.tcStatus)return;
+    const tone=tones.get(raw);
     node.dataset.tcStatus='true';
-    node.textContent=label;
+    node.textContent=shiftStatusLabel(raw);
     node.classList.add('tc-status-chip');
     if(tone)node.classList.add(tone);
   };
@@ -29,10 +26,10 @@
     const current=String(event?.myStatus||'').toLowerCase();
     const tier=Number(role?.querySelector('strong')?.textContent.match(/Tier\s+(\d+)/)?.[1]||0);
     const places=role?.querySelector('small')?.textContent.match(/(\d+) of (\d+) places open/);
-    let reason=current==='requested'?'Request pending':current==='confirmed'?'You’re confirmed':current==='cancelled'?'Event unavailable':tier>Number(state?.user?.tier||0)?'Needs Tier '+tier:places&&Number(places[1])===0?'Role full':'Unavailable';
+    const reason=current?shiftStatusLabel(current,'Unavailable'):tier>Number(state?.user?.tier||0)?'Needs Tier '+tier:places&&Number(places[1])===0?'Role full':'Unavailable';
     let label=role?.querySelector('.tc-role-why');
     if(!label&&role){label=document.createElement('small');label.className='tc-role-why';button.insertAdjacentElement('beforebegin',label)}
-    if(label)label.textContent=reason;
+    if(label&&label.textContent!==reason)label.textContent=reason;
   };
   const refresh=()=>{
     root.querySelectorAll('.shift>div>span').forEach(node=>{

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, pbkdf2Sync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -459,6 +459,98 @@ test('attendance CSV checks access, escapes formulas and exports Johannesburg ti
   }
   const audited=db.prepare("SELECT actor_user_id FROM audit_log WHERE action='attendance.exported' AND target_type='event' AND target_id=? ORDER BY actor_user_id").all(eventId);
   assert.deepEqual(audited.map(row=>row.actor_user_id),[2,3,4,5]);
+});
+
+test('renewing a push subscription replaces only the old endpoint owned by the current user',async t=>{
+  const {db,request,addSupervisor}=fixture(t,{pushConfigured:true});
+  addSupervisor(2);
+  const oldEndpoint='https://push.example.invalid/expired';
+  const endpoint='https://push.example.invalid/renewed';
+  const foreignEndpoint='https://push.example.invalid/another-user';
+  const insert=db.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth) VALUES (?,?,'old-key','old-auth')");
+  insert.run(userId,oldEndpoint);
+  insert.run(2,foreignEndpoint);
+  const lookup=db.prepare('SELECT user_id,p256dh,auth FROM push_subscriptions WHERE endpoint=?');
+  const subscribe=(oldEndpoint,keys)=>request('/api/push/subscribe',{endpoint,oldEndpoint,keys});
+  const keys={p256dh:'new-key',auth:'new-auth'};
+
+  assert.equal((await subscribe(oldEndpoint,{})).status,400);
+  assert.equal(lookup.get(oldEndpoint).user_id,userId);
+  assert.equal((await subscribe(oldEndpoint,keys)).status,200);
+  assert.equal(lookup.get(oldEndpoint),undefined);
+  assert.deepEqual({...lookup.get(endpoint)},{user_id:userId,p256dh:keys.p256dh,auth:keys.auth});
+  assert.equal(db.prepare('SELECT enabled FROM push_preferences WHERE user_id=?').get(userId).enabled,1);
+  assert.equal((await subscribe(foreignEndpoint,keys)).status,200);
+  assert.equal(lookup.get(foreignEndpoint).user_id,2);
+  assert.equal((await subscribe(endpoint,keys)).status,200);
+  assert.equal(lookup.get(endpoint).user_id,userId);
+});
+
+test('push status counts only the signed-in user’s subscriptions other than this endpoint',async t=>{
+  const {db,request,addSupervisor}=fixture(t,{pushConfigured:true});
+  const supervisor=addSupervisor(2);
+  const noPush=addSupervisor(3);
+  const own='https://push.example.invalid/current';
+  const other='https://push.example.invalid/another-user';
+  const insert=db.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth) VALUES (?,?,'key','auth')");
+  insert.run(userId,own);
+  insert.run(userId,'https://push.example.invalid/another-device');
+  insert.run(2,other);
+  const path='/api/push/status';
+  for(const [body,token,subscribed,otherDevices] of [
+    [{endpoint:own},undefined,true,1],
+    [{endpoint:other},undefined,false,2],
+    [{},undefined,false,2],
+    [undefined,undefined,true,2],
+    [{endpoint:own},supervisor,false,1],
+    [{},noPush,false,0]
+  ]){
+    const response=await request(path,body,token);
+    assert.equal(response.status,200);
+    const status=await response.json();
+    assert.equal(status.subscribed,subscribed);
+    assert.equal(status.otherDevices,otherDevices);
+  }
+});
+
+const loginPassword='correct test password';
+const signInEndpoint='https://push.example.invalid/sign-in-browser';
+const secondDevice='https://push.example.invalid/second-device';
+
+function pushLoginFixture(t){
+  const fixtureData=fixture(t);
+  const {db,addSupervisor}=fixtureData;
+  addSupervisor(2);
+  const salt=Buffer.alloc(16,1);
+  const hash=pbkdf2Sync(loginPassword,salt,100000,32,'sha256').toString('base64');
+  db.prepare('UPDATE users SET password_hash=?,password_salt=?').run(hash,salt.toString('base64'));
+  const insert=db.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth) VALUES (?,?,'key','auth')");
+  insert.run(userId,signInEndpoint);
+  insert.run(userId,secondDevice);
+  insert.run(2,'https://push.example.invalid/supervisor-device');
+  const endpoints=id=>db.prepare('SELECT endpoint FROM push_subscriptions WHERE user_id=? ORDER BY endpoint').all(id).map(row=>row.endpoint);
+  return {...fixtureData,endpoints};
+}
+
+test('signing in again as the same user rotates the session and keeps push subscriptions',async t=>{
+  const {request,endpoints}=pushLoginFixture(t);
+  const login=await request('/api/login',{email:'crew@example.invalid',password:loginPassword,pushEndpoint:signInEndpoint});
+  assert.equal(login.status,200);
+  assert.equal((await login.json()).user.id,userId);
+  assert.ok(login.headers.get('set-cookie'));
+  assert.equal((await request('/api/me')).status,401);
+  assert.deepEqual(endpoints(userId),[secondDevice,signInEndpoint]);
+});
+
+test('signing in as a different user removes the previous user’s subscription on that browser',async t=>{
+  const {db,request,endpoints}=pushLoginFixture(t);
+  const {email}=db.prepare('SELECT email FROM users WHERE id=2').get();
+  const login=await request('/api/login',{email,password:loginPassword,pushEndpoint:signInEndpoint});
+  assert.equal(login.status,200);
+  assert.equal((await login.json()).user.id,2);
+  assert.equal((await request('/api/me')).status,401);
+  assert.deepEqual(endpoints(userId),[secondDevice]);
+  assert.deepEqual(endpoints(2),['https://push.example.invalid/supervisor-device']);
 });
 
 test('push controls target the current device and send at most three tests to the signed-in account',async t=>{

@@ -409,14 +409,20 @@ async function notifications(env,user,url){
 
 function pushReady(env){return Boolean(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY&&env.VAPID_SUBJECT)}
 async function pushStatus(request,env,user){
-  const device=request.method==='POST'?(await request.json().catch(()=>({})))||{}:null;
+  const device=request.method==='POST'?await request.json().catch(()=>null):null;
   const endpoint=String(device?.endpoint||'');
-  const subscriptions=env.DB.prepare('SELECT id FROM push_subscriptions WHERE user_id=?'+(device?' AND endpoint=?':'')+' LIMIT 1');
-  const [subscribed,preference]=await Promise.all([
-    subscriptions.bind(...(device?[user.id,endpoint]:[user.id])).first(),
+  const [subscriptions,preference]=await Promise.all([
+    env.DB.prepare('SELECT COUNT(*) AS total, COUNT(CASE WHEN endpoint=? THEN 1 END) AS current FROM push_subscriptions WHERE user_id=?').bind(endpoint,user.id).first(),
     env.DB.prepare('SELECT enabled FROM push_preferences WHERE user_id=?').bind(user.id).first()
   ]);
-  return respond({configured:pushReady(env),publicKey:pushReady(env)?env.VAPID_PUBLIC_KEY:null,subscribed:Boolean(subscribed),preferenceEnabled:Boolean(preference?.enabled)});
+  const configured=pushReady(env);
+  return respond({
+    configured,
+    publicKey:configured?env.VAPID_PUBLIC_KEY:null,
+    subscribed:Boolean(request.method==='POST'?subscriptions.current:subscriptions.total),
+    otherDevices:subscriptions.total-subscriptions.current,
+    preferenceEnabled:Boolean(preference?.enabled)
+  });
 }
 
 async function testPush(request,env,user){
@@ -434,9 +440,16 @@ async function subscribePush(request,env,user){
   if(!pushReady(env))return respond({error:'Push notifications are not configured yet.'},503);
   const sub=await request.json(),endpoint=String(sub?.endpoint||''),p256dh=String(sub?.keys?.p256dh||''),auth=String(sub?.keys?.auth||'');
   if(!/^https:\/\//.test(endpoint)||!p256dh||!auth)return respond({error:'This device did not provide a valid push subscription.'},400);
-  
-  await env.DB.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth,updated_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,updated_at=CURRENT_TIMESTAMP").bind(user.id,endpoint,p256dh,auth).run();
-  await env.DB.prepare("INSERT INTO push_preferences (user_id,enabled,updated_at) VALUES (?,1,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET enabled=1,updated_at=CURRENT_TIMESTAMP").bind(user.id).run();
+
+  const oldEndpoint=String(sub?.oldEndpoint||'');
+  const statements=[
+    env.DB.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth,updated_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,updated_at=CURRENT_TIMESTAMP").bind(user.id,endpoint,p256dh,auth),
+    env.DB.prepare("INSERT INTO push_preferences (user_id,enabled,updated_at) VALUES (?,1,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET enabled=1,updated_at=CURRENT_TIMESTAMP").bind(user.id)
+  ];
+  if(oldEndpoint&&oldEndpoint!==endpoint){
+    statements.push(env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(user.id,oldEndpoint));
+  }
+  await env.DB.batch(statements);
   return respond({ok:true});
 }
 async function unsubscribePush(request,env,user){
@@ -943,10 +956,11 @@ async function login(request, env) {
   try{
     const previous=await me(request,env);
     if(previous){
-      
-      const endpoint=String(body.pushEndpoint||'');
-      if(endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(previous.id,endpoint).run();
-      else if(!Object.hasOwn(body,'pushEndpoint'))await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(previous.id).run();
+      if(previous.id!==user.id){
+        const endpoint=String(body.pushEndpoint||'');
+        if(endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(previous.id,endpoint).run();
+        else if(!Object.hasOwn(body,'pushEndpoint'))await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(previous.id).run();
+      }
       const oldToken=cookie(request,'tc_session');
       if(oldToken)await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await tokenHash(oldToken)).run();
     }

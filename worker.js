@@ -956,10 +956,11 @@ async function login(request, env) {
   try{
     const previous=await me(request,env);
     if(previous){
-      
-      const endpoint=String(body.pushEndpoint||'');
-      if(endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(previous.id,endpoint).run();
-      else if(!Object.hasOwn(body,'pushEndpoint'))await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(previous.id).run();
+      if(previous.id!==user.id){
+        const endpoint=String(body.pushEndpoint||'');
+        if(endpoint)await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(previous.id,endpoint).run();
+        else if(!Object.hasOwn(body,'pushEndpoint'))await env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=?').bind(previous.id).run();
+      }
       const oldToken=cookie(request,'tc_session');
       if(oldToken)await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await tokenHash(oldToken)).run();
     }

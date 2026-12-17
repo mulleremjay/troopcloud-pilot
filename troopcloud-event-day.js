@@ -30,7 +30,24 @@ const addShiftTools=(()=>{
     bindReportIssue(showToday,'Back to Today');
     document.querySelectorAll('[data-tc-roster]').forEach(b=>b.onclick=()=>showRoster(Number(b.dataset.tcRoster)));
     document.querySelectorAll('[data-tc-checkin]').forEach(b=>b.onclick=async()=>{if(b.disabled)return;b.disabled=true;b.textContent='Checking in…';try{const location=b.dataset.tcGeofence==='yes'?await currentLocation():null;const result=await api('/api/events/'+b.dataset.tcCheckin+'/check-in','POST',location?{location}:{});notice(result.alreadyCheckedIn?'Your check-in is already recorded.':'You are '+(result.status==='late'?'checked in late':'checked in')+'. Your supervisor can see you are on site.');await showToday()}catch(e){b.disabled=false;b.textContent=b.dataset.tcGeofence==='yes'?'Verify location & check in':'Check in';notice(e.message)}});
-    document.querySelectorAll('[data-tc-checkout]').forEach(b=>b.onclick=async()=>{if(b.disabled)return;b.disabled=true;b.textContent='Checking out…';try{const result=await api('/api/events/'+b.dataset.tcCheckout+'/check-out','POST',{}),hours=result.hoursWorked===null||result.hoursWorked===undefined?'':' Hours worked: '+Number(result.hoursWorked).toFixed(2)+'.';notice(result.alreadyCheckedOut?'Your check-out is already recorded.':'You are checked out.'+hours);await showToday()}catch(e){b.disabled=false;b.textContent='Check out';notice(e.message)}})
+    document.querySelectorAll('[data-tc-checkout]').forEach(button=>button.onclick=async()=>{
+      if(button.disabled||!await tcConfirm('Check out now? This ends your working time for this event.',{
+        title:'Check out',confirmLabel:'Check out'
+      }))return;
+      if(!button.isConnected||button.disabled)return;
+      button.disabled=true;
+      button.textContent='Checking out…';
+      try{
+        const result=await api('/api/events/'+button.dataset.tcCheckout+'/check-out','POST',{});
+        const hours=result.hoursWorked==null?'':' Hours worked: '+Number(result.hoursWorked).toFixed(2)+'.';
+        notice(result.alreadyCheckedOut?'Your check-out is already recorded.':'You are checked out.'+hours);
+        await showToday();
+      }catch(error){
+        button.disabled=false;
+        button.textContent='Check out';
+        notice(error.message);
+      }
+    });
   }catch(e){notice(e.message)}}
   return function addShiftTools(title){const tools=document.createElement('div');tools.id='tcShiftTools';tools.className='tc-shift-tools';tools.innerHTML='<button class="action outline" id="tcToday">Today</button><button class="action" id="tcCalendar">Calendar</button>';title.insertAdjacentElement('afterend',tools);document.querySelector('#tcToday').onclick=showToday;document.querySelector('#tcCalendar').onclick=showCalendar};
 })();

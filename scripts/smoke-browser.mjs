@@ -1039,7 +1039,13 @@ try{
     if(url.pathname==='/api/calendar'||url.pathname==='/api/events/4') overnightRequests.push(url.pathname+url.search);
   };
   staffPage.on('request',captureOvernight);
-  await staffPage.route(/\/api\/calendar\?view=today$/,route=>route.fulfill({json:{shifts:[{
+  let checkoutCount=0;
+  await staffPage.route('**/api/events/4/check-out',route=>{
+    assert.equal(route.request().method(),'POST');
+    checkoutCount++;
+    return route.fulfill({json:{ok:true,hoursWorked:5.58}});
+  });
+  await staffPage.route(/\/api\/calendar\?view=today$/,route=>route.fulfill({json:{shifts:checkoutCount?[]:[{
     ...todayShift,title:'Overnight crew shift',status:'completed',attendance_status:'checked_in',
     starts_at:'2026-12-16T20:00:00Z',ends_at:'2026-12-17T01:00:00Z',checked_in_at:'2026-12-16T19:55:00Z'
   }]}}));
@@ -1049,6 +1055,17 @@ try{
   await staffPage.getByRole('button',{name:'Check out',exact:true}).waitFor();
   assert.deepEqual(overnightRequests,['/api/calendar?view=today']);
   staffPage.off('request',captureOvernight);
+  const checkOut=staffPage.getByRole('button',{name:'Check out',exact:true});
+  await checkOut.click();
+  const checkOutDialog=staffPage.getByRole('dialog',{name:'Check out',exact:true});
+  await checkOutDialog.getByText('Check out now? This ends your working time for this event.',{exact:true}).waitFor();
+  await checkOutDialog.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.equal(await checkOut.isEnabled(),true);
+  assert.equal(checkoutCount,0);
+  await checkOut.click();
+  await checkOutDialog.getByRole('button',{name:'Check out',exact:true}).click();
+  await staffPage.getByRole('heading',{name:'No confirmed shift today',exact:true}).waitFor();
+  assert.equal(checkoutCount,1);
 
   const reportedAt=minutes=>new Date(Date.now()-minutes*60000).toISOString();
   const supervisorReport=(id,title,priority,event,minutes,status='open')=>({

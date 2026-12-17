@@ -461,6 +461,31 @@ test('attendance CSV checks access, escapes formulas and exports Johannesburg ti
   assert.deepEqual(audited.map(row=>row.actor_user_id),[2,3,4,5]);
 });
 
+test('renewing a push subscription replaces only the old endpoint owned by the current user',async t=>{
+  const {db,request,addSupervisor}=fixture(t,{pushConfigured:true});
+  addSupervisor(2);
+  const oldEndpoint='https://push.example.invalid/expired';
+  const endpoint='https://push.example.invalid/renewed';
+  const foreignEndpoint='https://push.example.invalid/another-user';
+  const insert=db.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth) VALUES (?,?,'old-key','old-auth')");
+  insert.run(userId,oldEndpoint);
+  insert.run(2,foreignEndpoint);
+  const lookup=db.prepare('SELECT user_id,p256dh,auth FROM push_subscriptions WHERE endpoint=?');
+  const subscribe=(oldEndpoint,keys)=>request('/api/push/subscribe',{endpoint,oldEndpoint,keys});
+  const keys={p256dh:'new-key',auth:'new-auth'};
+
+  assert.equal((await subscribe(oldEndpoint,{})).status,400);
+  assert.equal(lookup.get(oldEndpoint).user_id,userId);
+  assert.equal((await subscribe(oldEndpoint,keys)).status,200);
+  assert.equal(lookup.get(oldEndpoint),undefined);
+  assert.deepEqual({...lookup.get(endpoint)},{user_id:userId,p256dh:keys.p256dh,auth:keys.auth});
+  assert.equal(db.prepare('SELECT enabled FROM push_preferences WHERE user_id=?').get(userId).enabled,1);
+  assert.equal((await subscribe(foreignEndpoint,keys)).status,200);
+  assert.equal(lookup.get(foreignEndpoint).user_id,2);
+  assert.equal((await subscribe(endpoint,keys)).status,200);
+  assert.equal(lookup.get(endpoint).user_id,userId);
+});
+
 test('push controls target the current device and send at most three tests to the signed-in account',async t=>{
   const {db,request,addSupervisor}=fixture(t,{pushConfigured:true});
   addSupervisor(2);

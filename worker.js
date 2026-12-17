@@ -434,9 +434,16 @@ async function subscribePush(request,env,user){
   if(!pushReady(env))return respond({error:'Push notifications are not configured yet.'},503);
   const sub=await request.json(),endpoint=String(sub?.endpoint||''),p256dh=String(sub?.keys?.p256dh||''),auth=String(sub?.keys?.auth||'');
   if(!/^https:\/\//.test(endpoint)||!p256dh||!auth)return respond({error:'This device did not provide a valid push subscription.'},400);
-  
-  await env.DB.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth,updated_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,updated_at=CURRENT_TIMESTAMP").bind(user.id,endpoint,p256dh,auth).run();
-  await env.DB.prepare("INSERT INTO push_preferences (user_id,enabled,updated_at) VALUES (?,1,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET enabled=1,updated_at=CURRENT_TIMESTAMP").bind(user.id).run();
+
+  const oldEndpoint=String(sub?.oldEndpoint||'');
+  const statements=[
+    env.DB.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth,updated_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,updated_at=CURRENT_TIMESTAMP").bind(user.id,endpoint,p256dh,auth),
+    env.DB.prepare("INSERT INTO push_preferences (user_id,enabled,updated_at) VALUES (?,1,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET enabled=1,updated_at=CURRENT_TIMESTAMP").bind(user.id)
+  ];
+  if(oldEndpoint&&oldEndpoint!==endpoint){
+    statements.push(env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?').bind(user.id,oldEndpoint));
+  }
+  await env.DB.batch(statements);
   return respond({ok:true});
 }
 async function unsubscribePush(request,env,user){

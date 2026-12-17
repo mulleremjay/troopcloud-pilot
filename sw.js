@@ -16,6 +16,30 @@ self.addEventListener('activate',event=>event.waitUntil(Promise.all([
   self.registration.navigationPreload?self.registration.navigationPreload.enable():Promise.resolve()
 ]).then(()=>self.clients.claim())));
 self.addEventListener('push',event=>{let payload={title:'TroopCloud',body:'You have a new staffing update.',url:'/',icon:'/icons/troopcloud-icon-192-v2.png'};try{payload={...payload,...event.data.json()}}catch{}event.waitUntil(self.registration.showNotification(payload.title,{body:payload.body,icon:payload.icon,badge:'/icons/troopcloud-icon-192-v2.png',data:{url:payload.url},tag:'troopcloud-'+Date.now(),renotify:false}))});
+self.addEventListener('pushsubscriptionchange',event=>{
+  event.waitUntil(renewPushSubscription(event.oldSubscription).catch(()=>{
+    // An open dashboard can sync the subscription if the session or connection is unavailable here.
+  }));
+});
+
+async function renewPushSubscription(oldSubscription){
+  let applicationServerKey=oldSubscription?.options?.applicationServerKey;
+  if(!applicationServerKey){
+    const response=await fetch('/api/push/status',{credentials:'same-origin'});
+    if(!response.ok)return;
+    const {publicKey}=await response.json();
+    if(!publicKey)return;
+    applicationServerKey=publicKey;
+  }
+  const subscription=await self.registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey});
+  await fetch('/api/push/subscribe',{
+    method:'POST',
+    credentials:'same-origin',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({...subscription.toJSON(),oldEndpoint:oldSubscription?.endpoint||''})
+  });
+}
+
 self.addEventListener('notificationclick',event=>{event.notification.close();const target=new URL(event.notification.data?.url||'/',self.location.origin).href;event.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(list=>{for(const client of list){if(client.url===target&&'focus'in client)return client.focus()}return clients.openWindow(target)}))});
 
 async function navigate(event){

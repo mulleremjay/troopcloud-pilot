@@ -301,6 +301,7 @@ const fromPushKey=value=>{const padded=value.replace(/-/g,'+').replace(/_/g,'/')
 async function pushEndpoint(){if(!('serviceWorker' in navigator))return '';try{const registration=await navigator.serviceWorker.getRegistration(),subscription=registration&&await registration.pushManager.getSubscription();return subscription?.endpoint||''}catch{return ''}}
 const pushHomeScreenGuide='Open TroopCloud in Safari, tap Share, choose Add to Home Screen, then open TroopCloud from its icon.';
 const pushSettingsGuide='Allow notifications for TroopCloud in your browser settings, or in Settings → Notifications on iPhone, then reopen TroopCloud.';
+const pushUnsupportedGuide='Open TroopCloud in Chrome or from the installed app icon to receive notifications';
 function pushDeviceMode(){
   const appleMobile=typeof navigator.standalone==='boolean'||/iPad|iPhone|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
   if(appleMobile&&!installedApp())return 'install';
@@ -309,11 +310,11 @@ function pushDeviceMode(){
 }
 async function devicePushStatus(restore=false){
   const user=state.user,mode=pushDeviceMode();
-  if(mode!=='off')return {mode};
-  const worker=navigator.serviceWorker;
-  let registration=await worker.getRegistration?.();
+  const worker=mode==='off'?navigator.serviceWorker:null;
+  let registration=await worker?.getRegistration?.();
   let subscription=await registration?.pushManager?.getSubscription();
   const status=await api('/api/push/status','POST',{endpoint:subscription?.endpoint||''});
+  if(mode!=='off')return {...status,mode};
   if(restore&&status.configured&&status.preferenceEnabled&&!status.subscribed&&canRestorePush(user)){
     if(!subscription){
       if(!registration?.active)registration=await worker.ready;
@@ -420,10 +421,13 @@ function mountNotificationSettings(){
   const on=section.querySelector('#turnOnPush'),off=section.querySelector('#turnOffPush'),test=section.querySelector('#testPush'),buttons=[on,off,test];
   let status;
   function render(){
-    const labels={on:'On for this device',off:'Off',blocked:'Blocked in browser settings',install:'Add TroopCloud to your Home Screen to enable (iPhone)',unsupported:'Off'};
+    const other=status.otherDevices||0;
+    const offLabel='Off on this browser'+(other?' – on for '+other+' other '+(other===1?'device':'devices'):'');
+    const labels={on:'On for this browser',off:offLabel,blocked:other?offLabel:'Blocked in browser settings',
+      install:other?offLabel:'Add TroopCloud to your Home Screen to enable (iPhone)',unsupported:offLabel};
     label.textContent=labels[status.mode];
     help.textContent=status.mode==='blocked'?pushSettingsGuide:status.mode==='install'?pushHomeScreenGuide:
-      status.mode==='unsupported'?'This browser does not support notifications.':status.mode==='off'&&!status.configured?'Notifications are currently unavailable.':'';
+      status.mode==='unsupported'?pushUnsupportedGuide:status.mode==='off'&&!status.configured?'Notifications are currently unavailable.':'';
     on.disabled=status.mode!=='off'||!status.configured;
     off.disabled=test.disabled=status.mode!=='on';
   }
@@ -433,7 +437,7 @@ function mountNotificationSettings(){
       status=await devicePushStatus(true);
       if(section.isConnected&&state.user===user)render();
     }catch(error){
-      if(section.isConnected&&state.user===user){label.textContent='Off';help.textContent=error.message}
+      if(section.isConnected&&state.user===user){label.textContent='Off on this browser';help.textContent=pushDeviceMode()==='unsupported'?pushUnsupportedGuide:error.message}
     }
   }
   on.onclick=async()=>{

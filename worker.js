@@ -409,14 +409,20 @@ async function notifications(env,user,url){
 
 function pushReady(env){return Boolean(env.VAPID_PUBLIC_KEY&&env.VAPID_PRIVATE_KEY&&env.VAPID_SUBJECT)}
 async function pushStatus(request,env,user){
-  const device=request.method==='POST'?(await request.json().catch(()=>({})))||{}:null;
+  const device=request.method==='POST'?await request.json().catch(()=>null):null;
   const endpoint=String(device?.endpoint||'');
-  const subscriptions=env.DB.prepare('SELECT id FROM push_subscriptions WHERE user_id=?'+(device?' AND endpoint=?':'')+' LIMIT 1');
-  const [subscribed,preference]=await Promise.all([
-    subscriptions.bind(...(device?[user.id,endpoint]:[user.id])).first(),
+  const [subscriptions,preference]=await Promise.all([
+    env.DB.prepare('SELECT COUNT(*) AS total, COUNT(CASE WHEN endpoint=? THEN 1 END) AS current FROM push_subscriptions WHERE user_id=?').bind(endpoint,user.id).first(),
     env.DB.prepare('SELECT enabled FROM push_preferences WHERE user_id=?').bind(user.id).first()
   ]);
-  return respond({configured:pushReady(env),publicKey:pushReady(env)?env.VAPID_PUBLIC_KEY:null,subscribed:Boolean(subscribed),preferenceEnabled:Boolean(preference?.enabled)});
+  const configured=pushReady(env);
+  return respond({
+    configured,
+    publicKey:configured?env.VAPID_PUBLIC_KEY:null,
+    subscribed:Boolean(request.method==='POST'?subscriptions.current:subscriptions.total),
+    otherDevices:subscriptions.total-subscriptions.current,
+    preferenceEnabled:Boolean(preference?.enabled)
+  });
 }
 
 async function testPush(request,env,user){

@@ -486,6 +486,33 @@ test('renewing a push subscription replaces only the old endpoint owned by the c
   assert.equal(lookup.get(endpoint).user_id,userId);
 });
 
+test('push status counts only the signed-in user’s subscriptions other than this endpoint',async t=>{
+  const {db,request,addSupervisor}=fixture(t,{pushConfigured:true});
+  const supervisor=addSupervisor(2);
+  const noPush=addSupervisor(3);
+  const own='https://push.example.invalid/current';
+  const other='https://push.example.invalid/another-user';
+  const insert=db.prepare("INSERT INTO push_subscriptions (user_id,endpoint,p256dh,auth) VALUES (?,?,'key','auth')");
+  insert.run(userId,own);
+  insert.run(userId,'https://push.example.invalid/another-device');
+  insert.run(2,other);
+  const path='/api/push/status';
+  for(const [body,token,subscribed,otherDevices] of [
+    [{endpoint:own},undefined,true,1],
+    [{endpoint:other},undefined,false,2],
+    [{},undefined,false,2],
+    [undefined,undefined,true,2],
+    [{endpoint:own},supervisor,false,1],
+    [{},noPush,false,0]
+  ]){
+    const response=await request(path,body,token);
+    assert.equal(response.status,200);
+    const status=await response.json();
+    assert.equal(status.subscribed,subscribed);
+    assert.equal(status.otherDevices,otherDevices);
+  }
+});
+
 test('push controls target the current device and send at most three tests to the signed-in account',async t=>{
   const {db,request,addSupervisor}=fixture(t,{pushConfigured:true});
   addSupervisor(2);

@@ -782,10 +782,11 @@ try{
     }});
   },pushSubscription);
   let registered=false;
+  let otherDevices=1;
   const pushRegistrations=[];
   await pushPage.route('**/api/me',route=>route.fulfill({json:{user:staffUser}}));
   await pushPage.route('**/api/push/status',route=>route.fulfill({json:{
-    configured:true,publicKey:'BA',preferenceEnabled:true,
+    configured:true,publicKey:'BA',preferenceEnabled:true,otherDevices,
     subscribed:registered&&route.request().postDataJSON().endpoint===pushEndpoint
   }}));
   await pushPage.route('**/api/push/subscribe',route=>{
@@ -805,17 +806,22 @@ try{
   const openPushProfile=()=>pushPage.getByRole('button',{name:'View profile',exact:true}).click();
   const pushStatus=pushPage.locator('#devicePushStatus');
   await openPushProfile();
-  await pushStatus.filter({hasText:/^On for this device$/}).waitFor();
+  await pushStatus.filter({hasText:/^On for this browser$/}).waitFor();
   await pushPage.getByRole('button',{name:'Turn off',exact:true}).click();
   await pushPage.getByRole('dialog',{name:'Turn off notifications'}).getByRole('button',{name:'Turn off',exact:true}).click();
-  await pushStatus.filter({hasText:/^Off$/}).waitFor();
+  await pushStatus.filter({hasText:/^Off on this browser – on for 1 other device$/}).waitFor();
+  otherDevices=2;
   await pushPage.reload();
   await openPushProfile();
-  await pushStatus.filter({hasText:/^Off$/}).waitFor();
+  await pushStatus.filter({hasText:/^Off on this browser – on for 2 other devices$/}).waitFor();
   assert.equal(pushRegistrations.length,1,'turning off push stays off in this browser');
   await pushPage.getByRole('button',{name:'Turn on',exact:true}).click();
-  await pushStatus.filter({hasText:/^On for this device$/}).waitFor();
+  await pushStatus.filter({hasText:/^On for this browser$/}).waitFor();
   assert.deepEqual(pushRegistrations,[pushSubscription,pushSubscription]);
+  await pushPage.evaluate(()=>Reflect.deleteProperty(window,'PushManager'));
+  await pushPage.locator('[data-view="home"]').click();
+  await openPushProfile();
+  await pushPage.getByText('Open TroopCloud in Chrome or from the installed app icon to receive notifications',{exact:true}).waitFor();
   await pushPage.close();
 
   const staffPage=await browser.newPage({viewport:{width:430,height:932},isMobile:true,hasTouch:true});
@@ -887,7 +893,7 @@ try{
 
   await staffPage.getByRole('heading',{name:'Your tier: Tier 1 · Runner',exact:true}).waitFor();
   const staffAlerts=staffPage.locator('#notificationSettings');
-  await staffAlerts.getByText('Off',{exact:true}).waitFor();
+  await staffAlerts.getByText('Off on this browser',{exact:true}).waitFor();
   await staffAlerts.getByRole('button',{name:'Turn on',exact:true}).waitFor();
   await staffAlerts.getByRole('button',{name:'Turn off',exact:true}).waitFor();
   const tierGuide=staffPage.locator('.form-section').filter({has:staffPage.getByRole('heading',{name:'How tiers work',exact:true})});

@@ -699,6 +699,62 @@ function shiftStatusLabel(code,fallback='Shift update'){
   return SHIFT_STATUS_LABELS.get(String(code??'').toLowerCase())||fallback;
 }
 
+const attendanceTimeFormatter=new Intl.DateTimeFormat('en-ZA',{
+  timeZone:'Africa/Johannesburg',year:'numeric',month:'2-digit',day:'2-digit',
+  hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3,hourCycle:'h23'
+});
+function attendanceLocalTime(value){
+  if(!value)return '';
+  const iso=value.includes('T')?value:value.replace(' ','T')+'Z';
+  const date=new Date(iso);
+  if(!Number.isFinite(date.getTime()))return '';
+  const parts=Object.fromEntries(attendanceTimeFormatter.formatToParts(date).map(({type,value})=>[type,value]));
+  return parts.year+'-'+parts.month+'-'+parts.day+'T'+parts.hour+':'+parts.minute+':'+parts.second+'.'+parts.fractionalSecond;
+}
+function editAttendanceTimes(eventId,crew,button){
+  document.querySelector('#attendanceTimesForm')?.remove();
+  button.closest('.shift').insertAdjacentHTML('afterend',
+    '<form class="form-section" id="attendanceTimesForm" aria-labelledby="attendanceTimesTitle">'+
+    '<h2 id="attendanceTimesTitle">Edit attendance times</h2><p>'+esc((crew.name+' '+crew.surname).trim())+
+    ' · South African time (SAST). Leave check-out blank if the staff member is still working.</p>'+
+    '<div class="form-grid"><label>Check-in time<input name="checkedInAt" type="datetime-local" step="0.001" required></label>'+
+    '<label>Check-out time<input name="checkedOutAt" type="datetime-local" step="0.001"></label>'+
+    '<label class="full">Reason<textarea name="reason" required maxlength="500"></textarea></label></div>'+
+    '<div class="form-actions"><button class="action" type="submit">Save times</button>'+
+    '<button class="action outline" type="button" data-cancel-times>Cancel</button></div></form>');
+  const form=document.querySelector('#attendanceTimesForm'),checkIn=form.elements.namedItem('checkedInAt');
+  const checkOut=form.elements.namedItem('checkedOutAt'),reason=form.elements.namedItem('reason');
+  const save=form.querySelector('[type="submit"]'),cancel=form.querySelector('[data-cancel-times]');
+  checkIn.value=attendanceLocalTime(crew.checked_in_at);
+  checkOut.value=attendanceLocalTime(crew.checked_out_at);
+  checkIn.focus();
+  cancel.onclick=()=>{form.remove();button.focus()};
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(save.disabled)return;
+    save.disabled=cancel.disabled=true;
+    try{
+      await saveAttendanceTimes(eventId,crew,{
+        checkedInAt:checkIn.value+'+02:00',
+        checkedOutAt:checkOut.value?checkOut.value+'+02:00':null,
+        reason:reason.value
+      });
+      notice('Attendance times updated.');
+      if(form.isConnected)await showRoster(eventId);
+    }catch(error){
+      notice(error.message);
+      save.disabled=cancel.disabled=false;
+    }
+  };
+}
+function saveAttendanceTimes(eventId,crew,changes){
+  return api('/api/supervisor/events/'+eventId+'/attendance/times','POST',{
+    staffUserId:Number(crew.user_id),
+    previousTimes:{checkedInAt:crew.checked_in_at,checkedOutAt:crew.checked_out_at??null},
+    ...changes
+  });
+}
+
 async function showRoster(id){
   try{
     const d=await api('/api/supervisor/events/'+id+'/roster');
@@ -710,7 +766,8 @@ async function showRoster(id){
         c.status==='confirmed'?'<select data-attendance="'+userId+'"><option value="">Attendance</option><option value="checked_in">Checked in</option><option value="late">Late</option><option value="no_show">No show</option></select> <button class="action outline" data-remove-assignment="'+assignmentId+'">Remove</button>':esc(shiftStatusLabel(c.status));
       const bell=pushStatusBell(c.has_push);
       const contact=['requested','confirmed'].includes(c.status)?contactButtons(c.mobile,'Hi '+(c.name||'there')+', about '+eventLabel+': '):'';
-      return '<div class="shift"><div><strong>'+esc((c.name||'')+' '+(c.surname||''))+bell+(c.standby?' · Standby':'')+'</strong><span>'+esc(c.role_title||'Role')+' · Tier '+Number(c.tier)+' · '+esc(shiftStatusLabel(c.attendance_status,'Not checked in'))+hours+'</span></div><span>'+actions+(contact?' '+contact:'')+'</span></div>';
+      const editTimes=c.status==='confirmed'&&c.checked_in_at?'<button class="action outline" type="button" data-edit-times="'+userId+'">Edit times</button>':'';
+      return '<div class="shift"><div><strong>'+esc((c.name||'')+' '+(c.surname||''))+bell+(c.standby?' · Standby':'')+'</strong><span>'+esc(c.role_title||'Role')+' · Tier '+Number(c.tier)+' · '+esc(shiftStatusLabel(c.attendance_status,'Not checked in'))+hours+'</span></div><span>'+actions+(editTimes?' '+editTimes:'')+(contact?' '+contact:'')+'</span></div>';
     }).join('')||'<p class="muted">No staff requests yet.</p>';
     const supervisors=(d.supervisors||[]).map(person=>'<option value="'+Number(person.id)+'"'+(Number(person.id)===Number(d.event.supervisor_id)?' selected':'')+'>'+esc((person.name||'')+' '+(person.surname||''))+'</option>').join('');
     const suggestions=(d.suggestions||[]).map((s,index)=>{
@@ -730,6 +787,10 @@ async function showRoster(id){
     document.querySelectorAll('[data-promote-standby]').forEach(button=>button.onclick=()=>promoteStandby(id,button.dataset.promoteStandby));
     document.querySelectorAll('[data-assign-suggestion]').forEach(button=>button.onclick=()=>assignRosterSuggestion(id,(d.suggestions||[])[Number(button.dataset.assignSuggestion)]));
     document.querySelectorAll('[data-remove-assignment]').forEach(button=>button.onclick=()=>removeCrewMember(id,button.dataset.removeAssignment));
+    document.querySelectorAll('[data-edit-times]').forEach(button=>{
+      const person=d.crew.find(member=>Number(member.user_id)===Number(button.dataset.editTimes));
+      button.onclick=()=>editAttendanceTimes(id,person,button);
+    });
     document.querySelectorAll('[data-attendance]').forEach(select=>select.onchange=async()=>{if(!select.value)return;try{await api('/api/supervisor/events/'+id+'/attendance','POST',{staffUserId:Number(select.dataset.attendance),status:select.value});notice('Attendance recorded.');showRoster(id)}catch(error){notice(error.message)}});
   }catch(error){notice(error.message)}
 }

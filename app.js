@@ -310,14 +310,33 @@ function pushDeviceMode(){
 async function devicePushStatus(restore=false){
   const user=state.user,mode=pushDeviceMode();
   if(mode!=='off')return {mode};
-  const registration=await navigator.serviceWorker.getRegistration?.();
-  const subscription=await registration?.pushManager?.getSubscription();
+  const worker=navigator.serviceWorker;
+  let registration=await worker.getRegistration?.();
+  let subscription=await registration?.pushManager?.getSubscription();
   const status=await api('/api/push/status','POST',{endpoint:subscription?.endpoint||''});
-  if(restore&&state.user===user&&status.configured&&status.preferenceEnabled&&!status.subscribed&&subscription&&Notification.permission==='granted'){
-    await api('/api/push/subscribe','POST',subscription.toJSON());
-    status.subscribed=true;
+  if(restore&&status.configured&&status.preferenceEnabled&&!status.subscribed&&canRestorePush(user)){
+    if(!subscription){
+      if(!registration?.active)registration=await worker.ready;
+      if(!canRestorePush(user))return {...status,mode};
+      subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:fromPushKey(status.publicKey)});
+    }
+    if(canRestorePush(user)){
+      await api('/api/push/subscribe','POST',subscription.toJSON());
+      status.subscribed=true;
+    }
   }
   return {...status,subscription,mode:status.subscribed&&subscription?'on':'off'};
+}
+function canRestorePush(user){
+  if(!user||state.user!==user||Notification.permission!=='granted')return false;
+  try{return localStorage.getItem('tc-push-off:'+user.id)!=='1'}catch{return true}
+}
+function rememberPushChoice(user,enabled){
+  try{
+    const key='tc-push-off:'+user.id;
+    if(enabled)localStorage.removeItem(key);
+    else localStorage.setItem(key,'1');
+  }catch{}
 }
 async function enablePush(status){
   if(status.mode!=='off'||!status.configured)return false;
@@ -331,6 +350,7 @@ async function enablePush(status){
     if(!subscription)subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:fromPushKey(status.publicKey)});
     if(state.user!==user)return false;
     await api('/api/push/subscribe','POST',subscription.toJSON());
+    rememberPushChoice(user,true);
     notice('TroopCloud notifications are on for this device.');
     return true;
   }catch(error){notice(error.message||'Could not set up notifications.');return false}
@@ -430,6 +450,7 @@ function mountNotificationSettings(){
     if(!section.isConnected||state.user!==user)return;
     try{
       const subscription=status.subscription;
+      rememberPushChoice(user,false);
       await subscription.unsubscribe();
       await api('/api/push/unsubscribe','POST',{endpoint:subscription.endpoint});
       notice('Notifications turned off for this device.');
@@ -571,7 +592,7 @@ function setupForm(){
 function tabs(id){document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.id===id))}
 async function load(){const [profile,d]=await Promise.all([api('/api/profile'),api('/api/events')]);saveOfflineShifts(profile.shifts);if(!profile.profile.profile_completed){manageProfile(profile.profile);return}state.events=d.events;if(!openIncidentLink())home()}
 function deploymentRecoveryScreen(attempt){root.innerHTML=h(['<section class="form-page tc-deployment-recovery"><div class="form-head"><div class="logo"><i>✦</i>TroopCloud</div><span class="tc-recovery-spinner" aria-hidden="true"></span><h1>Updating TroopCloud…</h1><p>We are safely reconnecting your dashboard. Your account remains signed in.</p><small>Connection check ',String(attempt),' of 3</small></div></section>'])}
-async function openDashboard(){let lastError;for(let attempt=1;attempt<=3;attempt++){try{await load();if(pushDeviceMode()==='off'&&Notification.permission==='granted')devicePushStatus(true).catch(()=>{});return}catch(error){if(error?.sessionExpired)return;lastError=error;if(attempt===3||!isTransientApiError(error)||navigator.onLine===false)break;deploymentRecoveryScreen(attempt);await pause([1200,2500][attempt-1]||2500)}}console.error('Dashboard load failed',lastError);root.innerHTML=h(['<section class="form-page"><div class="form-head"><div class="logo"><i>✦</i>TroopCloud</div><h1>You are signed in</h1><p>We could not load your dashboard just yet. Your session is still secure — please try again.</p><div class="form-actions"><button class="action" id="retryDashboard">Try again</button><button class="back" type="button" id="signOutAfterLoadFail">Sign out</button></div></div></section>']);document.querySelector('#retryDashboard').onclick=()=>openDashboard();document.querySelector('#signOutAfterLoadFail').onclick=async()=>{try{await api('/api/logout','POST',{pushEndpoint:await pushEndpoint()})}catch{}state.user=null;auth()}}
+async function openDashboard(){let lastError;for(let attempt=1;attempt<=3;attempt++){try{await load();if(pushDeviceMode()==='off'&&canRestorePush(state.user))devicePushStatus(true).catch(()=>{});return}catch(error){if(error?.sessionExpired)return;lastError=error;if(attempt===3||!isTransientApiError(error)||navigator.onLine===false)break;deploymentRecoveryScreen(attempt);await pause([1200,2500][attempt-1]||2500)}}console.error('Dashboard load failed',lastError);root.innerHTML=h(['<section class="form-page"><div class="form-head"><div class="logo"><i>✦</i>TroopCloud</div><h1>You are signed in</h1><p>We could not load your dashboard just yet. Your session is still secure — please try again.</p><div class="form-actions"><button class="action" id="retryDashboard">Try again</button><button class="back" type="button" id="signOutAfterLoadFail">Sign out</button></div></div></section>']);document.querySelector('#retryDashboard').onclick=()=>openDashboard();document.querySelector('#signOutAfterLoadFail').onclick=async()=>{try{await api('/api/logout','POST',{pushEndpoint:await pushEndpoint()})}catch{}state.user=null;auth()}}
 function profileForm(p={}){root.innerHTML='<section class="form-page"><div class="form-head"><div class="logo"><i>✦</i>TroopCloud</div><h1>Complete your staffing profile</h1><p>This helps supervisors plan safe, suitable event teams. You can update these details with a supervisor later.</p></div><form id="profileForm"><section class="form-section"><h2>Work readiness</h2><p>Tell us what is useful when assigning event shifts.</p><div class="form-grid"><label>Region<select required name="region"><option value="">Select your area</option><option>Cape Town</option><option>Johannesburg</option><option>Pretoria</option><option>Durban</option><option>Other</option></select><span class="field-help">Which area are you happy to work in?</span></label><label>Do you have your own transport?<select required name="hasTransport"><option value="">Select</option><option value="yes">Yes</option><option value="no">No</option></select><span class="field-help">This helps with early, late or remote shifts.</span></label><label class="full">Event experience<textarea name="experience" maxlength="1200" placeholder="Briefly describe events or customer-service work you have done."></textarea><span class="field-help">Leave blank if this will be your first event role.</span></label></div></section><section class="form-section"><h2>Emergency contact</h2><p>Used only if something happens while you are working an event.</p><div class="form-grid"><label>Contact name<input required name="emergencyName" value="'+(p.emergency_name||'')+'"></label><label>Contact phone number<input required name="emergencyPhone" value="'+(p.emergency_phone||'')+'"></label></div></section><section class="form-section"><h2>Working with TroopCloud</h2><div class="policy"><strong>Supervisor ratings and conduct</strong>5 — Trooper standard: consistently reliable, proactive and excellent with guests.<br>4 — Strong: dependable and goes the extra mile.<br>3 — Reliable: completes the role as required.<br>2 — Development needed: needs support, training or consistency.<br>1 — Not ready for future shifts at this stage.<br><br>Ratings guide future assignments. You may ask a supervisor for feedback and development guidance.</div><label class="check"><input required type="checkbox" name="termsAccepted"><span>I understand the rating approach and will follow confirmed-shift cancellation requirements.</span></label></section><button class="action">Save staffing profile</button></form></section>';let form=document.querySelector('#profileForm');form.region.value=p.region||'';form.hasTransport.value=p.has_transport===1?'yes':p.has_transport===0&&p.region?'no':'';form.onsubmit=async e=>{e.preventDefault();let f=new FormData(form);try{await api('/api/profile','POST',{region:f.get('region'),hasTransport:f.get('hasTransport')==='yes',emergencyName:f.get('emergencyName'),emergencyPhone:f.get('emergencyPhone'),experience:f.get('experience'),termsAccepted:f.get('termsAccepted')==='on'});notice('Staffing profile saved.');await load()}catch(x){notice(x.message)}}}
 function ratingMood(rating){let scores=[rating.attendance,rating.readiness,rating.service].filter(Number),avg=scores.length?scores.reduce((a,b)=>a+Number(b),0)/scores.length:0;if(!avg)return{emoji:'🌱',label:'Building your record',tone:''};if(avg>=4.5)return{emoji:'🤩',label:'Trooper standard',tone:''};if(avg>=3.5)return{emoji:'😊',label:'Strong and dependable',tone:''};if(avg>=2.5)return{emoji:'🙂',label:'Steady progress',tone:'warn'};if(avg>=1.5)return{emoji:'😕',label:'Needs support',tone:'warn'};return{emoji:'⚠️',label:'Needs attention',tone:'alert'}}
 function bindInstall(){const button=document.querySelector('#installApp');if(!button||installedApp())return;if(/iphone|ipad|ipod/i.test(navigator.userAgent)){button.onclick=()=>notice('On iPhone: open TroopCloud in Safari, tap Share, then Add to Home Screen.');return}button.onclick=async()=>{if(!pwaPrompt){notice('Open your browser menu and choose Install app or Add to Home screen.');return}pwaPrompt.prompt();await pwaPrompt.userChoice;pwaPrompt=null}}

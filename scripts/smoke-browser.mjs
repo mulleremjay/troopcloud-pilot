@@ -756,6 +756,68 @@ try{
   await signInContext.close();
   signInContext=null;
 
+  const pushPage=await browser.newPage({viewport:{width:430,height:932},isMobile:true,hasTouch:true});
+  const pushEndpoint='https://push.example.invalid/android';
+  const pushSubscription={endpoint:pushEndpoint,keys:{p256dh:'key',auth:'auth'}};
+  await pushPage.addInitScript(subscription=>{
+    let current=null;
+    Object.defineProperty(window,'Notification',{configurable:true,value:{
+      permission:'granted',
+      requestPermission:()=>{throw new Error('Recovery must not prompt for permission')}
+    }});
+    window.PushManager??=class {};
+    const registration={
+      active:{},
+      pushManager:{
+        getSubscription:async()=>current,
+        subscribe:async options=>{
+          if(!options.userVisibleOnly||options.applicationServerKey[0]!==4)throw new Error('Unexpected push options');
+          current={...subscription,toJSON:()=>subscription,unsubscribe:async()=>{current=null;return true}};
+          return current;
+        }
+      }
+    };
+    Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{
+      register:async()=>registration,getRegistration:async()=>registration,ready:Promise.resolve(registration)
+    }});
+  },pushSubscription);
+  let registered=false;
+  const pushRegistrations=[];
+  await pushPage.route('**/api/me',route=>route.fulfill({json:{user:staffUser}}));
+  await pushPage.route('**/api/push/status',route=>route.fulfill({json:{
+    configured:true,publicKey:'BA',preferenceEnabled:true,
+    subscribed:registered&&route.request().postDataJSON().endpoint===pushEndpoint
+  }}));
+  await pushPage.route('**/api/push/subscribe',route=>{
+    pushRegistrations.push(route.request().postDataJSON());
+    registered=true;
+    return route.fulfill({json:{ok:true}});
+  });
+  await pushPage.route('**/api/push/unsubscribe',route=>{
+    assert.deepEqual(route.request().postDataJSON(),{endpoint:pushEndpoint});
+    registered=false;
+    return route.fulfill({json:{ok:true}});
+  });
+  const restoredPush=pushPage.waitForResponse('**/api/push/subscribe');
+  await pushPage.goto(origin+'/index.html');
+  assert.equal((await restoredPush).ok(),true);
+  assert.deepEqual(pushRegistrations,[pushSubscription]);
+  const openPushProfile=()=>pushPage.getByRole('button',{name:'View profile',exact:true}).click();
+  const pushStatus=pushPage.locator('#devicePushStatus');
+  await openPushProfile();
+  await pushStatus.filter({hasText:/^On for this device$/}).waitFor();
+  await pushPage.getByRole('button',{name:'Turn off',exact:true}).click();
+  await pushPage.getByRole('dialog',{name:'Turn off notifications'}).getByRole('button',{name:'Turn off',exact:true}).click();
+  await pushStatus.filter({hasText:/^Off$/}).waitFor();
+  await pushPage.reload();
+  await openPushProfile();
+  await pushStatus.filter({hasText:/^Off$/}).waitFor();
+  assert.equal(pushRegistrations.length,1,'turning off push stays off in this browser');
+  await pushPage.getByRole('button',{name:'Turn on',exact:true}).click();
+  await pushStatus.filter({hasText:/^On for this device$/}).waitFor();
+  assert.deepEqual(pushRegistrations,[pushSubscription,pushSubscription]);
+  await pushPage.close();
+
   const staffPage=await browser.newPage({viewport:{width:430,height:932},isMobile:true,hasTouch:true});
   staffPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
   await staffPage.route('**/api/me',route=>route.fulfill({json:{user:staffUser}}));

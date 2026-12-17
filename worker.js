@@ -132,6 +132,7 @@ async function api(request, env, url, ctx) {
     return user.role === 'supervisor' ? queueStaffAnnouncement(request,env,user) : respond({error:'Supervisor access is required.'},403);
   }
   if (method === 'GET' && /^\/api\/supervisor\/events\/\d+\/attendance\.csv$/.test(path)) return attendanceCsv(env,user,eventId);
+  if (method === 'POST' && /^\/api\/supervisor\/events\/\d+\/attendance\/times$/.test(path)) return correctAttendanceTimes(request,env,user,eventId);
   if (user.role === 'supervisor') {
     const eventManagementRoute=/^\/api\/supervisor\/events\/\d+(?:\/(?:roster|crew-contacts|supervisor|update|roles|assign|checkin-location|image|remind|status|complete|ratings|attendance|chat-mute))?$/.test(path);
     const assignmentManagementRoute=/^\/api\/supervisor\/assignments\/\d+\/(?:approve|decline|standby|promote|remove)$/.test(path);
@@ -1285,13 +1286,14 @@ async function roster(env,eventId){
   if(!event)return respond({error:'Event not found.'},404);
   const weekday=eventWeekday(event.starts_at),hasEndsAt=await eventsHaveEndsAt(env),targetEnd=eventEndSql('target_event',hasEndsAt),suggestionEnd=eventEndSql('overlap_event',hasEndsAt);
   const [crew,suggestions,supervisors]=await Promise.all([
-    env.DB.prepare("SELECT a.id,a.status,a.created_at,u.id user_id,u.name,u.surname,u.email,u.mobile,u.tier,r.id role_id,r.title role_title,t.status attendance_status,t.checked_in_at,t.checked_out_at,CASE WHEN t.checked_in_at IS NOT NULL AND t.checked_out_at IS NOT NULL THEN ROUND((julianday(t.checked_out_at)-julianday(t.checked_in_at))*24,2) ELSE NULL END hours_worked,w.assignment_id standby,(u.status='active' AND EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.user_id=u.id)) has_push FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.event_id=? ORDER BY CASE a.status WHEN 'requested' THEN 0 WHEN 'confirmed' THEN 1 ELSE 2 END,r.tier DESC,a.created_at ASC").bind(eventId).all(),
+    env.DB.prepare("SELECT a.id,a.status,a.created_at,u.id user_id,u.name,u.surname,u.email,u.mobile,u.tier,r.id role_id,r.title role_title,t.status attendance_status,t.checked_in_at,t.checked_out_at,w.assignment_id standby,(u.status='active' AND EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.user_id=u.id)) has_push FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.event_id=? ORDER BY CASE a.status WHEN 'requested' THEN 0 WHEN 'confirmed' THEN 1 ELSE 2 END,r.tier DESC,a.created_at ASC").bind(eventId).all(),
     env.DB.prepare("SELECT u.id,u.name,u.surname,u.mobile,u.tier,u.region,r.id role_id,r.title role_title,CASE WHEN COALESCE(availability.available,1)=1 THEN 1 ELSE 0 END available,CASE WHEN trim(COALESCE(u.region,''))<>'' AND lower(trim(u.region))=lower(trim(COALESCE(target_event.city,''))) THEN 1 ELSE 0 END region_match,CASE WHEN EXISTS (SELECT 1 FROM shift_assignments overlap_assignment JOIN events overlap_event ON overlap_event.id=overlap_assignment.event_id WHERE overlap_assignment.user_id=u.id AND overlap_assignment.status='confirmed' AND overlap_event.id<>target_event.id AND overlap_event.status IN ('open','closed') AND datetime(overlap_event.starts_at)<datetime("+targetEnd+") AND datetime("+suggestionEnd+")>datetime(target_event.starts_at)) THEN 1 ELSE 0 END overlap FROM event_roles r JOIN events target_event ON target_event.id=r.event_id JOIN users u ON u.role='staff' AND u.status='active' AND u.tier>=r.tier LEFT JOIN staff_availability availability ON availability.user_id=u.id AND availability.day_of_week=? LEFT JOIN shift_assignments a ON a.event_id=r.event_id AND a.user_id=u.id AND a.status IN ('requested','confirmed') WHERE r.event_id=? AND a.id IS NULL ORDER BY overlap ASC,available DESC,region_match DESC,u.tier DESC,u.name LIMIT 30").bind(weekday,eventId).all(),
     env.DB.prepare("SELECT id,name,surname FROM users WHERE role='supervisor' AND status='active' ORDER BY name,surname").all()
   ]);
   const {checkin_lat,checkin_lng,checkin_radius_m,...rosterEvent}=event;
   return respond({event:{...rosterEvent,checkin_required:hasCheckinLocation({checkin_lat,checkin_lng,checkin_radius_m})},
-    crew:crew.results,suggestions:suggestions.results,supervisors:supervisors.results});
+    crew:crew.results.map(row=>({...row,hours_worked:attendanceHours(row.checked_in_at,row.checked_out_at)})),
+    suggestions:suggestions.results,supervisors:supervisors.results});
 }
 async function crewContacts(env,user,eventId){
   if(!await canManageEvent(env,user,eventId))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can view crew contacts.'},403);
@@ -1477,16 +1479,16 @@ async function staffCheckOut(env,user,eventId){
   if(!event||event.status==='cancelled')return respond({error:'Check-out is not available for this event.'},400);
   if(!event.checked_in_at)return respond({error:'Check in before checking out.'},409);
   if(event.checked_out_at)return respond({ok:true,alreadyCheckedOut:true,status:event.attendance_status,hoursWorked:attendanceHours(event.checked_in_at,event.checked_out_at),checkedOutAt:event.checked_out_at});
-  const checkout=await env.DB.prepare('UPDATE attendance SET checked_out_at=CURRENT_TIMESTAMP,recorded_by=?,recorded_at=CURRENT_TIMESTAMP WHERE event_id=? AND user_id=? AND checked_in_at IS NOT NULL AND checked_out_at IS NULL RETURNING checked_out_at').bind(user.id,eventId,user.id).first();
+  const checkout=await env.DB.prepare('UPDATE attendance SET checked_out_at=CURRENT_TIMESTAMP,recorded_by=?,recorded_at=CURRENT_TIMESTAMP WHERE event_id=? AND user_id=? AND checked_in_at IS NOT NULL AND checked_out_at IS NULL RETURNING status,checked_in_at,checked_out_at').bind(user.id,eventId,user.id).first();
   if(!checkout)return respond({error:'Your check-out has already been recorded. Refresh and try again.'},409);
-  const hoursWorked=attendanceHours(event.checked_in_at,checkout.checked_out_at);
+  const hoursWorked=attendanceHours(checkout.checked_in_at,checkout.checked_out_at);
   await audit(env,user,'attendance.self_checked_out','event',eventId,'Self check-out');
   if(event.supervisor_id&&Number(event.supervisor_id)!==Number(user.id)){
     const description=user.name+' '+user.surname+' has checked out'+(hoursWorked===null?'': ' after '+hoursWorked.toFixed(2)+' hours')+'.';
     if(event.supervisor_email)await email(env,event.supervisor_id,'Crew check-out: '+event.title,eventEmailBody(description,event),event.supervisor_email,event.supervisor_name);
     await push(env,event.supervisor_id,'Crew check-out: '+event.title,description,'/',eventId);
   }
-  return respond({ok:true,status:event.attendance_status,hoursWorked,checkedOutAt:checkout.checked_out_at});
+  return respond({ok:true,status:checkout.status,hoursWorked,checkedOutAt:checkout.checked_out_at});
 }
 async function recordAttendance(request,env,user,eventId){
   
@@ -1495,12 +1497,76 @@ async function recordAttendance(request,env,user,eventId){
   if(note===null)return respond({error:'Attendance notes may not contain special characters such as < or >.'},400);
   const target=await env.DB.prepare("SELECT u.id,u.name,u.email,e.title,e.venue,e.city,e.starts_at,e.call_time FROM users u JOIN shift_assignments a ON a.user_id=u.id AND a.event_id=? AND a.status='confirmed' JOIN events e ON e.id=a.event_id WHERE u.id=?").bind(eventId,staffUserId).first();
   if(!target)return respond({error:'Confirmed crew member not found.'},404);
+  // The status picker fills a missing check-in. Only explicit time corrections change saved times.
   const checkedInAt=['checked_in','late'].includes(status)?new Date().toISOString():null;
   await env.DB.prepare("INSERT INTO attendance (event_id,user_id,status,note,recorded_by,recorded_at,checked_in_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(event_id,user_id) DO UPDATE SET status=excluded.status,note=excluded.note,recorded_by=excluded.recorded_by,recorded_at=excluded.recorded_at,checked_in_at=COALESCE(attendance.checked_in_at,excluded.checked_in_at)").bind(eventId,staffUserId,status,note,user.id,new Date().toISOString(),checkedInAt).run();
   await audit(env,user,'attendance.recorded','event',eventId,status+' recorded');
   const message='A supervisor recorded your attendance as '+status.replace('_',' ')+'.';
   await email(env,staffUserId,'Attendance updated: '+target.title,eventEmailBody(message,target),target.email,target.name);
   await push(env,staffUserId,'Attendance updated: '+target.title,message,'/');
+  return respond({ok:true});
+}
+function correctionTime(value){
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value))return NaN;
+  const day=value.slice(0,10);
+  if(new Date(day+'T00:00:00Z').toJSON()?.slice(0,10)!==day||value.slice(11,13)==='24')return NaN;
+  return Date.parse(value);
+}
+async function correctAttendanceTimes(request,env,user,eventId){
+  if(!await canManageEvent(env,user,eventId)){
+    return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can correct attendance times.'},403);
+  }
+  const body=await request.json().catch(()=>null),staffUserId=Number(body?.staffUserId);
+  const undo=body?.undoCheckOut===true;
+  const reason=undo?'Checked out by mistake':typeof body?.reason==='string'&&safeText(body.reason,500);
+  if(!Number.isSafeInteger(staffUserId)||staffUserId<1||!reason){
+    return respond({error:'Choose a confirmed crew member and enter a reason of up to 500 characters.'},400);
+  }
+  const eventEnd=eventEndSql('e',await eventsHaveEndsAt(env));
+  const target=await env.DB.prepare("SELECT e.title,e.starts_at,e.call_time,"+eventEnd+
+    " ends_at,u.name,u.email,t.checked_in_at,t.checked_out_at FROM attendance t JOIN events e ON e.id=t.event_id JOIN users u ON u.id=t.user_id"+
+    " WHERE t.event_id=? AND t.user_id=? AND t.checked_in_at IS NOT NULL AND EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=t.event_id AND a.user_id=t.user_id AND a.status='confirmed')")
+    .bind(eventId,staffUserId).first();
+  if(!target)return respond({error:'Only confirmed crew with a recorded check-in can have their times corrected.'},409);
+  const previous=body.previousTimes;
+  if(previous&&(previous.checkedInAt!==target.checked_in_at||previous.checkedOutAt!==target.checked_out_at)){
+    return respond({error:'Attendance times have changed. Refresh the roster and try again.'},409);
+  }
+
+  let checkedInAt=target.checked_in_at,checkedOutAt=null;
+  if(!undo){
+    const start=correctionTime(body.checkedInAt);
+    const hasCheckout=body.checkedOutAt!=null&&body.checkedOutAt!=='';
+    const end=hasCheckout?correctionTime(body.checkedOutAt):null;
+    if(!Number.isFinite(start)||(hasCheckout&&!Number.isFinite(end)))return respond({error:'Enter valid attendance times.'},400);
+    if(end!==null&&end<=start)return respond({error:'Check-out must be after check-in.'},400);
+    const day=eventDayKey(databaseTimeMillis(target.starts_at));
+    const call=databaseTimeMillis(target.call_time||target.starts_at);
+    const startOfDay=Date.parse(day+'T00:00:00+02:00');
+    const earliest=Number.isFinite(call)?Math.min(startOfDay,call-60*60*1000):startOfDay;
+    const latest=databaseTimeMillis(target.ends_at)+12*60*60*1000;
+    if(!Number.isFinite(earliest)||!Number.isFinite(latest)||start<earliest||start>latest||(end!==null&&end>latest)){
+      return respond({error:'Choose times on the event day or within 12 hours after the event ends.'},400);
+    }
+    if(start!==databaseTimeMillis(target.checked_in_at))checkedInAt=new Date(start).toISOString();
+    if(end!==null)checkedOutAt=end===databaseTimeMillis(target.checked_out_at)?target.checked_out_at:new Date(end).toISOString();
+  }
+  if(checkedInAt===target.checked_in_at&&checkedOutAt===target.checked_out_at)return respond({ok:true});
+  const [updated]=await env.DB.batch([
+    env.DB.prepare("UPDATE attendance SET checked_in_at=?,checked_out_at=?,recorded_by=?,recorded_at=CURRENT_TIMESTAMP"+
+      " WHERE event_id=? AND user_id=? AND checked_in_at=? AND checked_out_at IS ?"+
+      " AND EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=attendance.event_id AND a.user_id=attendance.user_id AND a.status='confirmed')")
+      .bind(checkedInAt,checkedOutAt,user.id,eventId,staffUserId,target.checked_in_at,target.checked_out_at),
+    env.DB.prepare("INSERT INTO audit_log (actor_user_id,action,target_type,target_id,detail) SELECT ?,'attendance.times_corrected','event',?,? WHERE changes()=1")
+      .bind(user.id,eventId,'Staff #'+staffUserId+': '+reason)
+  ]);
+  if(!updated.meta.changes)return respond({error:'Attendance times have changed. Refresh the roster and try again.'},409);
+  const subject='Attendance updated: '+target.title;
+  const message='A supervisor corrected your attendance times for '+target.title+'.';
+  await Promise.all([
+    email(env,staffUserId,subject,message,target.email,target.name),
+    push(env,staffUserId,subject,message,'/',eventId)
+  ]);
   return respond({ok:true});
 }
 async function promoteStandbyAssignment(env,actor,id){

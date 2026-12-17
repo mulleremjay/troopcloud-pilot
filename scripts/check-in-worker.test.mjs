@@ -461,6 +461,122 @@ test('attendance CSV checks access, escapes formulas and exports Johannesburg ti
   assert.deepEqual(audited.map(row=>row.actor_user_id),[2,3,4,5]);
 });
 
+const attendancePath='/api/supervisor/events/'+eventId+'/attendance';
+function correctionFixture(t){
+  const data=fixture(t);
+  const {db,addSupervisor}=data;
+  const owner=addSupervisor(2),supervisor=addSupervisor(3),coOwner=addSupervisor(4),unrelated=addSupervisor(5),finance=addSupervisor(6);
+  db.exec("INSERT INTO owner_access (user_id,role,granted_by) VALUES (4,'co_owner',2)");
+  db.exec("INSERT INTO finance_document_access (user_id,granted_by) VALUES (6,2)");
+  db.prepare("UPDATE events SET title='Night shift',status='completed',supervisor_id=3,starts_at='2027-01-15T22:30:00Z',call_time='2027-01-15T21:30:00Z',ends_at='2027-01-16T01:00:00Z' WHERE id=?").run(eventId);
+  db.prepare("INSERT INTO attendance (event_id,user_id,status,recorded_by,checked_in_at,checked_out_at) VALUES (?,?,'late',?,'2027-01-15 22:10:00','2027-01-16 00:10:00')").run(eventId,userId,userId);
+  const correction={staffUserId:userId,checkedInAt:'2027-01-15T23:30:00+02:00',
+    checkedOutAt:'2027-01-16T03:14:30+02:00',reason:'Confirmed against the venue sign-in sheet'};
+  const attendance=()=>db.prepare('SELECT status,checked_in_at,checked_out_at FROM attendance WHERE event_id=? AND user_id=?').get(eventId,userId);
+  return {...data,correction,attendance,owner,supervisor,coOwner,unrelated,finance};
+}
+
+test('corrected attendance updates roster and CSV hours, audits the reason and notifies staff',async t=>{
+  const {db,request,supervisor,correction,attendance}=correctionFixture(t);
+  const rosterPath='/api/supervisor/events/'+eventId+'/roster';
+  assert.equal((await (await request(rosterPath,undefined,supervisor)).json()).crew[0].hours_worked,2);
+  const edit=await request(attendancePath+'/times',correction,supervisor);
+  assert.equal(edit.status,200);
+  const row=attendance();
+  assert.equal(row.checked_in_at,'2027-01-15T21:30:00.000Z');
+  assert.equal(row.checked_out_at,'2027-01-16T01:14:30.000Z');
+  assert.equal(row.status,'late');
+  const {crew}=await (await request(rosterPath,undefined,supervisor)).json();
+  assert.equal(crew[0].hours_worked,3.74);
+  const csv=await request(attendancePath+'.csv',undefined,supervisor);
+  assert.equal(csv.status,200);
+  assert.ok((await csv.text()).includes('"2027-01-15 23:30:00","2027-01-16 03:14:30","3.74"'));
+  const audit=db.prepare("SELECT actor_user_id,detail FROM audit_log WHERE action='attendance.times_corrected' AND target_type='event' AND target_id=?").get(eventId);
+  assert.equal(audit.actor_user_id,3);
+  assert.ok(audit.detail.includes(correction.reason));
+  const alerts=await (await request('/api/notifications')).json();
+  assert.equal(alerts.notifications[0].body,'A supervisor corrected your attendance times for Night shift.');
+  assert.deepEqual(alerts.notifications[0].target,{view:'shifts'});
+
+  assert.equal((await request(attendancePath+'/times',{...correction,checkedOutAt:null},supervisor)).status,200);
+  assert.equal(attendance().checked_out_at,null);
+});
+
+test('attendance corrections require eligible crew and valid times within the event window',async t=>{
+  const {db,request,supervisor,correction,attendance}=correctionFixture(t);
+  const before=attendance(),path=attendancePath+'/times';
+  for(const invalid of [
+    {checkedOutAt:'2027-01-15T21:29:59Z'},
+    {checkedOutAt:'2027-01-15T21:30:00Z'},
+    {checkedOutAt:'2027-01-16T13:00:00.001Z'},
+    {checkedInAt:'2027-01-15T20:29:59Z'},
+    {checkedInAt:'2027-02-30T21:30:00Z'},
+    {reason:' '},
+    {reason:'<markup>'}
+  ]){
+    assert.equal((await request(path,{...correction,...invalid},supervisor)).status,400,JSON.stringify(invalid));
+  }
+  assert.equal((await request(path,{...correction,previousTimes:{checkedInAt:before.checked_in_at,checkedOutAt:null}},supervisor)).status,409);
+  assert.deepEqual(attendance(),before);
+  db.prepare("UPDATE shift_assignments SET status='requested' WHERE event_id=?").run(eventId);
+  assert.equal((await request(path,correction,supervisor)).status,409);
+  db.prepare("UPDATE shift_assignments SET status='confirmed' WHERE event_id=?").run(eventId);
+  assert.equal((await request(path,{...correction,checkedOutAt:'2027-01-16T13:00:00Z'},supervisor)).status,200);
+});
+
+test('only the event supervisor, Owner and Co-owner can correct attendance times',async t=>{
+  const {request,correction,owner,supervisor,coOwner,unrelated,finance}=correctionFixture(t);
+  for(const token of [sessionToken,unrelated,finance]){
+    assert.equal((await request(attendancePath+'/times',correction,token)).status,403);
+  }
+  for(const [i,token] of [owner,supervisor,coOwner].entries()){
+    const checkedOutAt='2027-01-16T02:0'+i+':00Z';
+    assert.equal((await request(attendancePath+'/times',{...correction,checkedOutAt},token)).status,200);
+  }
+});
+
+test('undo check-out restores Today and counts a later check-out from the original check-in',async t=>{
+  const {db,request,supervisor,attendance}=correctionFixture(t);
+  const now=Date.now(),hour=3600000;
+  const originalCheckIn=new Date(now-2*hour).toISOString();
+  const oldCheckOut=new Date(now-hour).toISOString();
+  db.prepare('UPDATE events SET starts_at=?,call_time=?,ends_at=? WHERE id=?')
+    .run(new Date(now-3*hour).toISOString(),new Date(now-3*hour).toISOString(),new Date(now-hour/2).toISOString(),eventId);
+  db.prepare('UPDATE attendance SET checked_in_at=?,checked_out_at=? WHERE event_id=? AND user_id=?').run(originalCheckIn,oldCheckOut,eventId,userId);
+  assert.equal((await (await request('/api/calendar?view=today')).json()).shifts.length,0);
+  const undo={staffUserId:userId,undoCheckOut:true,previousTimes:{checkedInAt:originalCheckIn,checkedOutAt:oldCheckOut}};
+  assert.equal((await request(attendancePath+'/times',undo,supervisor)).status,200);
+  assert.equal(attendance().checked_in_at,originalCheckIn);
+  assert.equal(attendance().checked_out_at,null);
+  const today=await (await request('/api/calendar?view=today')).json();
+  assert.equal(today.shifts[0].checked_in_at,originalCheckIn);
+  assert.equal(today.shifts[0].checked_out_at,null);
+
+  const second=await request('/check-out',{});
+  assert.equal(second.status,200);
+  const result=await second.json();
+  assert.equal(result.hoursWorked,2);
+  assert.equal(result.checkedOutAt,attendance().checked_out_at);
+  assert.equal(attendance().checked_in_at,originalCheckIn);
+  assert.equal((await request(attendancePath+'/times',undo,supervisor)).status,409);
+  assert.equal(attendance().checked_out_at,result.checkedOutAt);
+  const audit=db.prepare("SELECT detail FROM audit_log WHERE action='attendance.times_corrected'").all();
+  assert.deepEqual(audit.map(row=>row.detail),['Staff #1: Checked out by mistake']);
+});
+
+test('marking a confirmed crew member checked in keeps recorded check-in and check-out times',async t=>{
+  const {db,request,supervisor,attendance}=correctionFixture(t);
+  const before=attendance();
+  const markCheckedIn=()=>request(attendancePath,{staffUserId:userId,status:'checked_in'},supervisor);
+  assert.equal((await markCheckedIn()).status,200);
+  assert.deepEqual({...attendance()},{...before,status:'checked_in'});
+
+  db.prepare('DELETE FROM attendance WHERE event_id=? AND user_id=?').run(eventId,userId);
+  assert.equal((await markCheckedIn()).status,200);
+  assert.ok(attendance().checked_in_at);
+  assert.equal(attendance().checked_out_at,null);
+});
+
 test('renewing a push subscription replaces only the old endpoint owned by the current user',async t=>{
   const {db,request,addSupervisor}=fixture(t,{pushConfigured:true});
   addSupervisor(2);

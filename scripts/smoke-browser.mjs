@@ -33,6 +33,9 @@ const todayShift={id:4,hasImage:true,title:'Unfenced shift',venue:'Harbour Hall'
 const unfencedEvent={id:4,hasImage:true,title:todayShift.title,venue:'Harbour Hall',call_time:now,ends_at:eventEnd,checkin_required:false,
   supervisor_name:user.name,supervisor_mobile:'082 123-4567'};
 const replacement={id:92,user_id:92,role_id:11,name:'Jamie',surname:'Replacement',mobile:'082 333-4455',tier:1,role_title:'Guest services',available:1,region_match:1,overlap:0};
+const rosterAttendance={id:19,user_id:96,name:'Jules',surname:'Crew',role_title:'Crew',tier:1,status:'confirmed',
+  attendance_status:'checked_in',checked_in_at:'2027-01-15 09:30:00',checked_out_at:'2027-01-15T13:00:00Z',hours_worked:3.5};
+const attendanceChanges=[];
 const notificationHistory=Array.from({length:55},(_,index)=>({
   id:55-index,subject:'Staffing update '+(55-index),body:'An update for the crew.',created_at:now,target:{view:'shifts'}
 }));
@@ -290,9 +293,24 @@ const server=createServer(async(request,response)=>{
       event:{id:1,title:events[0].title,starts_at:events[0].startsAt,supervisor_id:user.id,supervisor_name:user.name,supervisor_surname:user.surname},
       crew:[
         {id:17,user_id:92,name:'Test',surname:'Crew',mobile:managedStaff.mobile,role_title:'Crew',tier:1,status:'confirmed',attendance_status:'no_show',has_push:1},
-        {id:18,user_id:94,name:'Casey',surname:'Applicant',mobile:'+27 82 555-6677',role_title:'Crew',tier:1,status:'requested'}
+        {id:18,user_id:94,name:'Casey',surname:'Applicant',mobile:'+27 82 555-6677',role_title:'Crew',tier:1,status:'requested'},
+        rosterAttendance
       ],supervisors:[user],suggestions:[replacement]
     });
+    if(url.pathname==='/api/supervisor/events/1/attendance/times'&&request.method==='POST'){
+      const change=JSON.parse(await readRequest(request));
+      attendanceChanges.push(change);
+      if(change.undoCheckOut){
+        rosterAttendance.checked_out_at=null;
+        rosterAttendance.hours_worked=null;
+      }else{
+        const checkedIn=new Date(change.checkedInAt),checkedOut=change.checkedOutAt?new Date(change.checkedOutAt):null;
+        rosterAttendance.checked_in_at=checkedIn.toISOString();
+        rosterAttendance.checked_out_at=checkedOut?.toISOString()??null;
+        rosterAttendance.hours_worked=checkedOut?(checkedOut-checkedIn)/3600000:null;
+      }
+      return json(response,{ok:true});
+    }
     if(url.pathname==='/api/supervisor/events/1/crew-contacts')return json(response,{
       event:{id:1,title:events[0].title,startsAt:events[0].startsAt},emergencyContactsAvailable:true,
       crew:[{...managedStaff,role_title:'Crew',emergency_name:'Jamie Contact',emergency_phone:'082 777-8899'}]
@@ -469,6 +487,31 @@ try{
   assert.equal(await rosterContact.getByRole('link',{name:'WhatsApp',exact:true}).getAttribute('href'),
     'https://wa.me/27821112233?text='+encodeURIComponent(rosterMessage));
   assert.equal(await rosterContact.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:+27821112233');
+  assert.equal(await rosterContact.getByRole('button',{name:'Edit times',exact:true}).count(),0);
+  const correctionRow=page.locator('.shift').filter({hasText:'Jules Crew'});
+  await correctionRow.getByText('Check-in: 2027-01-15 11:30:00',{exact:true}).waitFor();
+  await correctionRow.getByText('Check-out: 2027-01-15 15:00:00',{exact:true}).waitFor();
+  await correctionRow.getByRole('button',{name:'Edit times',exact:true}).click();
+  const attendanceForm=page.getByRole('form',{name:'Edit attendance times',exact:true});
+  assert.match(await attendanceForm.getByLabel('Check-in time',{exact:true}).inputValue(),/^2027-01-15T11:30/);
+  const correctedOut=attendanceForm.getByLabel('Check-out time',{exact:true});
+  assert.match(await correctedOut.inputValue(),/^2027-01-15T15:00/);
+  await correctedOut.fill('2027-01-15T15:30');
+  await attendanceForm.getByLabel('Reason',{exact:true}).fill('Updated from venue records');
+  await attendanceForm.getByRole('button',{name:'Save times',exact:true}).click();
+  await correctionRow.getByText(/4\.00 h worked/).waitFor();
+  await correctionRow.getByText('Check-out: 2027-01-15 15:30:00',{exact:true}).waitFor();
+  assert.equal(attendanceChanges[0].staffUserId,96);
+  assert.equal(attendanceChanges[0].reason,'Updated from venue records');
+  assert.equal(new Date(attendanceChanges[0].checkedOutAt).toISOString(),'2027-01-15T13:30:00.000Z');
+  const undoCheckOut=correctionRow.getByRole('button',{name:'Undo check-out',exact:true});
+  await undoCheckOut.click();
+  await undoCheckOut.waitFor({state:'hidden'});
+  await correctionRow.getByText('Check-in: 2027-01-15 11:30:00',{exact:true}).waitFor();
+  await correctionRow.getByText('Check-out: —',{exact:true}).waitFor();
+  assert.equal(attendanceChanges[1].undoCheckOut,true);
+  assert.equal(rosterAttendance.checked_in_at,'2027-01-15T09:30:00.000Z');
+  assert.equal(rosterAttendance.checked_out_at,null);
   const requestedLink=page.locator('.shift').filter({hasText:'Casey Applicant'}).getByRole('link',{name:'WhatsApp',exact:true});
   assert.equal(new URL(await requestedLink.getAttribute('href')).searchParams.get('text'),
     'Hi Casey, about Open board event on 15 January 2027: ');
@@ -1039,7 +1082,13 @@ try{
     if(url.pathname==='/api/calendar'||url.pathname==='/api/events/4') overnightRequests.push(url.pathname+url.search);
   };
   staffPage.on('request',captureOvernight);
-  await staffPage.route(/\/api\/calendar\?view=today$/,route=>route.fulfill({json:{shifts:[{
+  let checkoutCount=0;
+  await staffPage.route('**/api/events/4/check-out',route=>{
+    assert.equal(route.request().method(),'POST');
+    checkoutCount++;
+    return route.fulfill({json:{ok:true,hoursWorked:5.58}});
+  });
+  await staffPage.route(/\/api\/calendar\?view=today$/,route=>route.fulfill({json:{shifts:checkoutCount?[]:[{
     ...todayShift,title:'Overnight crew shift',status:'completed',attendance_status:'checked_in',
     starts_at:'2026-12-16T20:00:00Z',ends_at:'2026-12-17T01:00:00Z',checked_in_at:'2026-12-16T19:55:00Z'
   }]}}));
@@ -1049,6 +1098,17 @@ try{
   await staffPage.getByRole('button',{name:'Check out',exact:true}).waitFor();
   assert.deepEqual(overnightRequests,['/api/calendar?view=today']);
   staffPage.off('request',captureOvernight);
+  const checkOut=staffPage.getByRole('button',{name:'Check out',exact:true});
+  await checkOut.click();
+  const checkOutDialog=staffPage.getByRole('dialog',{name:'Check out',exact:true});
+  await checkOutDialog.getByText('Check out now? This ends your working time for this event.',{exact:true}).waitFor();
+  await checkOutDialog.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.equal(await checkOut.isEnabled(),true);
+  assert.equal(checkoutCount,0);
+  await checkOut.click();
+  await checkOutDialog.getByRole('button',{name:'Check out',exact:true}).click();
+  await staffPage.getByRole('heading',{name:'No confirmed shift today',exact:true}).waitFor();
+  assert.equal(checkoutCount,1);
 
   const reportedAt=minutes=>new Date(Date.now()-minutes*60000).toISOString();
   const supervisorReport=(id,title,priority,event,minutes,status='open')=>({

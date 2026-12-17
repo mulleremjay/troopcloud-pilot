@@ -25,6 +25,10 @@ const shifts=[
 const profile={id:91,name:'Sam',surname:'Supervisor',profile_completed:true,region:'Cape Town'};
 const staffUser={id:92,name:'Test',surname:'Crew',role:'staff',tier:1};
 const managedStaff={...staffUser,status:'active',email:'staff@example.invalid',mobile:'082 111-2233',region:'Cape Town',has_push:1};
+const managedStaffShifts=[
+  {event_id:3,title:'Assessed shift',starts_at:'2026-12-15T10:00:00.000Z',event_status:'completed',assignment_status:'confirmed',assessment_complete:1},
+  {event_id:10,title:'Unrated shift',starts_at:'2026-12-14T10:00:00.000Z',event_status:'completed',assignment_status:'confirmed',assessment_complete:0}
+];
 const quietStaff={...managedStaff,id:95,name:'Noah',surname:'Crew',email:'noah@example.invalid',has_push:0};
 const now=new Date().toISOString();
 const eventEnd=new Date(Date.parse(now)+5*3600000).toISOString();
@@ -254,7 +258,7 @@ const server=createServer(async(request,response)=>{
       staffAnnouncements.push(JSON.parse(await readRequest(request)));
       return json(response,{ok:true,queued:3},202);
     }
-    if(url.pathname==='/api/supervisor/users/92/history')return json(response,{staff:managedStaff,shifts:[]});
+    if(url.pathname==='/api/supervisor/users/92/history')return json(response,{staff:managedStaff,shifts:managedStaffShifts});
     if(url.pathname==='/api/supervisor/accounts')return json(response,{ownerId:user.id,isOwner:true,canManage:true,staff:[],supervisors:[
       {...user,mobile:'082 123-4567'},{id:93,name:'Alex',surname:'Admin',role:'supervisor',status:'active',email:'alex@example.invalid',mobile:'+27 82 234-5678'}
     ]});
@@ -390,6 +394,11 @@ try{
   assert.equal(await staffContact.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:+27821112233');
   assert.equal(new URL(await staffContact.getByRole('link',{name:'WhatsApp',exact:true}).getAttribute('href')).searchParams.get('text'),
     'Hi Test, I’m contacting you from TroopCloud: ');
+  const assessedShift=page.locator('.manage-profile-shift').filter({hasText:'Assessed shift'});
+  assert.ok(await assessedShift.getByRole('button',{name:'Rating complete',exact:true}).isDisabled());
+  assert.equal(await assessedShift.getByRole('button',{name:'Rate performance',exact:true}).count(),0);
+  const unratedShift=page.locator('.manage-profile-shift').filter({hasText:'Unrated shift'});
+  assert.ok(await unratedShift.getByRole('button',{name:'Rate performance',exact:true}).isEnabled());
   await page.locator('#manageStaffTierForm select[name="tier"]').selectOption('4');
   await page.getByRole('button',{name:'Save tier',exact:true}).click();
   await page.locator('.manage-profile-metrics').getByText('Tier 4',{exact:true}).waitFor();
@@ -1229,3 +1238,4 @@ try{
   await browser?.close();
   await new Promise(resolveClose=>server.close(resolveClose));
 }
+

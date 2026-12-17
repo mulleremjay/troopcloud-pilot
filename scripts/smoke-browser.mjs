@@ -37,7 +37,7 @@ const todayShift={id:4,hasImage:true,title:'Unfenced shift',venue:'Harbour Hall'
 const unfencedEvent={id:4,hasImage:true,title:todayShift.title,venue:'Harbour Hall',call_time:now,ends_at:eventEnd,checkin_required:false,
   supervisor_name:user.name,supervisor_mobile:'082 123-4567'};
 const replacement={id:92,user_id:92,role_id:11,name:'Jamie',surname:'Replacement',mobile:'082 333-4455',tier:1,role_title:'Guest services',available:1,region_match:1,overlap:0};
-const rosterAttendance={id:19,user_id:96,name:'Jules',surname:'Crew',role_title:'Crew',tier:1,status:'confirmed',
+const rosterAttendance={id:19,user_id:96,name:'Jules',surname:'Crew',mobile:'082 111-2233',role_title:'Crew',tier:1,status:'confirmed',
   attendance_status:'checked_in',checked_in_at:'2027-01-15 09:30:00',checked_out_at:'2027-01-15T13:00:00Z',hours_worked:3.5};
 const attendanceChanges=[];
 const notificationHistory=Array.from({length:55},(_,index)=>({
@@ -251,7 +251,9 @@ const server=createServer(async(request,response)=>{
     if(url.pathname==='/api/supervisor/pending')return json(response,{users:[]});
     if(url.pathname==='/api/supervisor/staff')return json(response,{staff:[managedStaff,quietStaff]});
     if(url.pathname==='/api/supervisor/operations')return json(response,{pending:0,gaps:[],noShows:0});
-    if(url.pathname==='/api/supervisor/reports')return json(response,{staff:[],events:[]});
+    if(url.pathname==='/api/supervisor/reports')return json(response,{staff:[],events:[
+      {id:3,title:'A long completed event title with the venue, box office and staffing details',starts_at:events[2].startsAt,status:'completed'}
+    ]});
     if(url.pathname==='/api/supervisor/audit')return json(response,{entries:[],hasMore:false});
     if(url.pathname==='/api/supervisor/documents')return json(response,{configured:true,documents:[]});
     if(url.pathname==='/api/supervisor/staff-announcements'&&request.method==='POST'){
@@ -368,6 +370,40 @@ async function confirmImageCrop(page,input,title,file,{zoom=false}={}){
   assert.deepEqual(pixel,[255,0,0,255]);
   await dialog.getByRole('button',{name:'Use cropped image'}).click();
   await dialog.waitFor({state:'hidden'});
+}
+async function assertSupervisorControlsFit(page,screen,controls){
+  const viewport=page.viewportSize();
+  const theme=await page.evaluate(()=>document.documentElement.getAttribute('data-theme'));
+  try{
+    for(const width of [320,390,681,1280]){
+      await page.setViewportSize({...viewport,width});
+      for(const mode of ['dark','light']){
+        await page.evaluate(value=>{document.documentElement.dataset.theme=value},mode);
+        const issues=await page.locator(screen).evaluate((section,selector)=>{
+          const issues=[];
+          for(const el of section.querySelectorAll(selector)){
+            if(!el.getClientRects().length)continue;
+            const card=el.closest('.roster-crew,.form-section,.panel');
+            const bounds=el.getBoundingClientRect(),parent=card.getBoundingClientRect(),style=getComputedStyle(card);
+            const label=el.id||el.getAttribute('aria-label')||el.textContent.trim();
+            if(bounds.left<parent.left+parseFloat(style.paddingLeft)-1 ||
+              bounds.right>parent.right-parseFloat(style.paddingRight)+1){
+              issues.push(label+' exceeds the card width');
+            }
+            if(el.tagName==='SELECT'&&bounds.height<44)issues.push(label+' has a short touch target');
+          }
+          return issues;
+        },controls);
+        assert.deepEqual(issues,[],screen+' controls fit at '+width+'px in '+mode+' mode');
+      }
+    }
+  }finally{
+    await page.setViewportSize(viewport);
+    await page.evaluate(value=>{
+      if(value===null)document.documentElement.removeAttribute('data-theme');
+      else document.documentElement.setAttribute('data-theme',value);
+    },theme);
+  }
 }
 try{
   browser=await chromium.launch({headless:true});
@@ -500,6 +536,7 @@ try{
   const correctionRow=page.locator('.shift').filter({hasText:'Jules Crew'});
   await correctionRow.getByText('Check-in: 2027-01-15 11:30:00',{exact:true}).waitFor();
   await correctionRow.getByText('Check-out: 2027-01-15 15:00:00',{exact:true}).waitFor();
+  await assertSupervisorControlsFit(page,'.roster-page','select, .roster-actions .action, #assignSupervisor, #downloadAttendanceCsv');
   await correctionRow.getByRole('button',{name:'Edit times',exact:true}).click();
   const attendanceForm=page.getByRole('form',{name:'Edit attendance times',exact:true});
   assert.match(await attendanceForm.getByLabel('Check-in time',{exact:true}).inputValue(),/^2027-01-15T11:30/);
@@ -1138,6 +1175,8 @@ try{
   supervisorPage.on('response',response=>{if(response.url().startsWith(origin)&&response.status()===404)notFound.push(response.url())});
   await supervisorPage.goto(origin+'/index.html');
   await supervisorPage.getByRole('button',{name:'Operations centre',exact:true}).click();
+  await supervisorPage.locator('#deleteEventSelect').selectOption('3');
+  await assertSupervisorControlsFit(supervisorPage,'.operations-page','.tc-event-delete-controls :is(select,input,button)');
   const announcement=supervisorPage.locator('#staffAnnouncement');
   await announcement.getByLabel('Title',{exact:true}).fill('Staff briefing');
   await announcement.getByLabel('Message',{exact:true}).fill('Training starts at 9.');

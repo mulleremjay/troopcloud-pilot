@@ -243,11 +243,43 @@
 /* Supervisor-only destructive event control in Operations Centre. */
 .tc-event-delete{border-color:rgba(239,119,145,.42)!important;background:linear-gradient(145deg,rgba(86,24,49,.3),rgba(17,32,56,.48))!important}
 .tc-event-delete h3{margin:6px 0 8px;color:#ffe0e7}
-.tc-event-delete-controls{display:grid;grid-template-columns:minmax(220px,1.4fr) minmax(180px,1fr) auto;gap:10px;align-items:end;margin-top:16px}
-.tc-event-delete-controls label{display:grid;gap:6px;color:#ffc8d4;font-size:11px;font-weight:800}
-.tc-event-delete-controls select,.tc-event-delete-controls input{min-height:42px;padding:9px 12px;border:1px solid rgba(239,119,145,.45);border-radius:11px;color:#f4fbff;background:#1e1730;font:inherit}
-.tc-event-delete-controls .action{min-height:42px!important;margin:0!important;background:linear-gradient(135deg,#cd3d66,#8f2449)!important}
-@media(max-width:680px){.tc-event-delete-controls{grid-template-columns:1fr}.tc-event-delete-controls .action{width:100%}}
+.tc-event-delete-controls {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 12px;
+  align-items: end;
+  margin-top: 16px;
+}
+.tc-event-delete-controls label {
+  display: block;
+  min-width: 0;
+  color: #ffc8d4;
+  font-size: 13px;
+  font-weight: 800;
+}
+.tc-event-delete-controls label:first-child {grid-column: 1 / -1}
+.tc-event-delete-controls :is(select,input) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--tc-control-height);
+  margin-top: 6px;
+  padding: 9px 12px;
+  border: 1px solid rgba(239,119,145,.45);
+  border-radius: var(--tc-control-radius);
+  color: var(--text);
+  background: var(--panel);
+  font: inherit;
+}
+.tc-event-delete-controls .action {
+  min-height: var(--tc-control-height);
+  margin: 0 !important;
+  background: linear-gradient(135deg,#cd3d66,#8f2449) !important;
+}
+@media (max-width: 680px) {
+  .tc-event-delete-controls {grid-template-columns: minmax(0,1fr)}
+  .tc-event-delete-controls .action {width: 100%}
+}
 
 /* Leadership feedback is interpreted, not left as an unexplained score. */
 .supervisor-rating-label{margin:0 0 10px;color:#bfe8dc;font-size:15px;font-weight:800}
@@ -268,3 +300,4 @@
 .my-shift-status{display:inline-flex;align-items:center;justify-content:center;min-height:27px;padding:4px 9px;border:1px solid rgba(109,204,183,.4);border-radius:999px;color:#8ee8d1;background:rgba(52,159,136,.16);font-size:10px;font-weight:800;white-space:nowrap}
 .my-shift-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;padding-top:13px;border-top:1px solid rgba(105,177,223,.18);color:#a7c5e1;font-size:12px}
 @media(max-width:680px){.my-shifts-head{align-items:flex-start;flex-direction:column;margin-bottom:20px}.my-shift-card{padding:16px}.my-shift-card header{flex-direction:column}.my-shift-footer{align-items:stretch;flex-direction:column}.my-shift-footer .action{width:100%}}
+

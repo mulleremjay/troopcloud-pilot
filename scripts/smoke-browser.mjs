@@ -489,6 +489,8 @@ try{
   assert.equal(await rosterContact.getByRole('link',{name:'Call',exact:true}).getAttribute('href'),'tel:+27821112233');
   assert.equal(await rosterContact.getByRole('button',{name:'Edit times',exact:true}).count(),0);
   const correctionRow=page.locator('.shift').filter({hasText:'Jules Crew'});
+  await correctionRow.getByText('Check-in: 2027-01-15 11:30:00',{exact:true}).waitFor();
+  await correctionRow.getByText('Check-out: 2027-01-15 15:00:00',{exact:true}).waitFor();
   await correctionRow.getByRole('button',{name:'Edit times',exact:true}).click();
   const attendanceForm=page.getByRole('form',{name:'Edit attendance times',exact:true});
   assert.match(await attendanceForm.getByLabel('Check-in time',{exact:true}).inputValue(),/^2027-01-15T11:30/);
@@ -498,12 +500,15 @@ try{
   await attendanceForm.getByLabel('Reason',{exact:true}).fill('Updated from venue records');
   await attendanceForm.getByRole('button',{name:'Save times',exact:true}).click();
   await correctionRow.getByText(/4\.00 h worked/).waitFor();
+  await correctionRow.getByText('Check-out: 2027-01-15 15:30:00',{exact:true}).waitFor();
   assert.equal(attendanceChanges[0].staffUserId,96);
   assert.equal(attendanceChanges[0].reason,'Updated from venue records');
   assert.equal(new Date(attendanceChanges[0].checkedOutAt).toISOString(),'2027-01-15T13:30:00.000Z');
   const undoCheckOut=correctionRow.getByRole('button',{name:'Undo check-out',exact:true});
   await undoCheckOut.click();
   await undoCheckOut.waitFor({state:'hidden'});
+  await correctionRow.getByText('Check-in: 2027-01-15 11:30:00',{exact:true}).waitFor();
+  await correctionRow.getByText('Check-out: —',{exact:true}).waitFor();
   assert.equal(attendanceChanges[1].undoCheckOut,true);
   assert.equal(rosterAttendance.checked_in_at,'2027-01-15T09:30:00.000Z');
   assert.equal(rosterAttendance.checked_out_at,null);

@@ -564,6 +564,19 @@ test('undo check-out restores Today and counts a later check-out from the origin
   assert.deepEqual(audit.map(row=>row.detail),['Staff #1: Checked out by mistake']);
 });
 
+test('marking a confirmed crew member checked in keeps recorded check-in and check-out times',async t=>{
+  const {db,request,supervisor,attendance}=correctionFixture(t);
+  const before=attendance();
+  const markCheckedIn=()=>request(attendancePath,{staffUserId:userId,status:'checked_in'},supervisor);
+  assert.equal((await markCheckedIn()).status,200);
+  assert.deepEqual({...attendance()},{...before,status:'checked_in'});
+
+  db.prepare('DELETE FROM attendance WHERE event_id=? AND user_id=?').run(eventId,userId);
+  assert.equal((await markCheckedIn()).status,200);
+  assert.ok(attendance().checked_in_at);
+  assert.equal(attendance().checked_out_at,null);
+});
+
 test('renewing a push subscription replaces only the old endpoint owned by the current user',async t=>{
   const {db,request,addSupervisor}=fixture(t,{pushConfigured:true});
   addSupervisor(2);

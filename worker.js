@@ -1497,6 +1497,7 @@ async function recordAttendance(request,env,user,eventId){
   if(note===null)return respond({error:'Attendance notes may not contain special characters such as < or >.'},400);
   const target=await env.DB.prepare("SELECT u.id,u.name,u.email,e.title,e.venue,e.city,e.starts_at,e.call_time FROM users u JOIN shift_assignments a ON a.user_id=u.id AND a.event_id=? AND a.status='confirmed' JOIN events e ON e.id=a.event_id WHERE u.id=?").bind(eventId,staffUserId).first();
   if(!target)return respond({error:'Confirmed crew member not found.'},404);
+  // The status picker fills a missing check-in. Only explicit time corrections change saved times.
   const checkedInAt=['checked_in','late'].includes(status)?new Date().toISOString():null;
   await env.DB.prepare("INSERT INTO attendance (event_id,user_id,status,note,recorded_by,recorded_at,checked_in_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(event_id,user_id) DO UPDATE SET status=excluded.status,note=excluded.note,recorded_by=excluded.recorded_by,recorded_at=excluded.recorded_at,checked_in_at=COALESCE(attendance.checked_in_at,excluded.checked_in_at)").bind(eventId,staffUserId,status,note,user.id,new Date().toISOString(),checkedInAt).run();
   await audit(env,user,'attendance.recorded','event',eventId,status+' recorded');

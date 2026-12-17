@@ -535,6 +535,35 @@ test('only the event supervisor, Owner and Co-owner can correct attendance times
   }
 });
 
+test('undo check-out restores Today and counts a later check-out from the original check-in',async t=>{
+  const {db,request,supervisor,attendance}=correctionFixture(t);
+  const now=Date.now(),hour=3600000;
+  const originalCheckIn=new Date(now-2*hour).toISOString();
+  const oldCheckOut=new Date(now-hour).toISOString();
+  db.prepare('UPDATE events SET starts_at=?,call_time=?,ends_at=? WHERE id=?')
+    .run(new Date(now-3*hour).toISOString(),new Date(now-3*hour).toISOString(),new Date(now-hour/2).toISOString(),eventId);
+  db.prepare('UPDATE attendance SET checked_in_at=?,checked_out_at=? WHERE event_id=? AND user_id=?').run(originalCheckIn,oldCheckOut,eventId,userId);
+  assert.equal((await (await request('/api/calendar?view=today')).json()).shifts.length,0);
+  const undo={staffUserId:userId,undoCheckOut:true,previousTimes:{checkedInAt:originalCheckIn,checkedOutAt:oldCheckOut}};
+  assert.equal((await request(attendancePath+'/times',undo,supervisor)).status,200);
+  assert.equal(attendance().checked_in_at,originalCheckIn);
+  assert.equal(attendance().checked_out_at,null);
+  const today=await (await request('/api/calendar?view=today')).json();
+  assert.equal(today.shifts[0].checked_in_at,originalCheckIn);
+  assert.equal(today.shifts[0].checked_out_at,null);
+
+  const second=await request('/check-out',{});
+  assert.equal(second.status,200);
+  const result=await second.json();
+  assert.equal(result.hoursWorked,2);
+  assert.equal(result.checkedOutAt,attendance().checked_out_at);
+  assert.equal(attendance().checked_in_at,originalCheckIn);
+  assert.equal((await request(attendancePath+'/times',undo,supervisor)).status,409);
+  assert.equal(attendance().checked_out_at,result.checkedOutAt);
+  const audit=db.prepare("SELECT detail FROM audit_log WHERE action='attendance.times_corrected'").all();
+  assert.deepEqual(audit.map(row=>row.detail),['Staff #1: Checked out by mistake']);
+});
+
 test('renewing a push subscription replaces only the old endpoint owned by the current user',async t=>{
   const {db,request,addSupervisor}=fixture(t,{pushConfigured:true});
   addSupervisor(2);

@@ -766,8 +766,10 @@ async function showRoster(id){
         c.status==='confirmed'?'<select data-attendance="'+userId+'"><option value="">Attendance</option><option value="checked_in">Checked in</option><option value="late">Late</option><option value="no_show">No show</option></select> <button class="action outline" data-remove-assignment="'+assignmentId+'">Remove</button>':esc(shiftStatusLabel(c.status));
       const bell=pushStatusBell(c.has_push);
       const contact=['requested','confirmed'].includes(c.status)?contactButtons(c.mobile,'Hi '+(c.name||'there')+', about '+eventLabel+': '):'';
-      const editTimes=c.status==='confirmed'&&c.checked_in_at?'<button class="action outline" type="button" data-edit-times="'+userId+'">Edit times</button>':'';
-      return '<div class="shift"><div><strong>'+esc((c.name||'')+' '+(c.surname||''))+bell+(c.standby?' · Standby':'')+'</strong><span>'+esc(c.role_title||'Role')+' · Tier '+Number(c.tier)+' · '+esc(shiftStatusLabel(c.attendance_status,'Not checked in'))+hours+'</span></div><span>'+actions+(editTimes?' '+editTimes:'')+(contact?' '+contact:'')+'</span></div>';
+      const canEditTimes=c.status==='confirmed'&&Boolean(c.checked_in_at);
+      const editTimes=canEditTimes?' <button class="action outline" type="button" data-edit-times="'+userId+'">Edit times</button>':'';
+      const undo=canEditTimes&&c.checked_out_at?' <button class="action outline" type="button" data-undo-checkout="'+userId+'">Undo check-out</button>':'';
+      return '<div class="shift"><div><strong>'+esc((c.name||'')+' '+(c.surname||''))+bell+(c.standby?' · Standby':'')+'</strong><span>'+esc(c.role_title||'Role')+' · Tier '+Number(c.tier)+' · '+esc(shiftStatusLabel(c.attendance_status,'Not checked in'))+hours+'</span></div><span>'+actions+editTimes+undo+(contact?' '+contact:'')+'</span></div>';
     }).join('')||'<p class="muted">No staff requests yet.</p>';
     const supervisors=(d.supervisors||[]).map(person=>'<option value="'+Number(person.id)+'"'+(Number(person.id)===Number(d.event.supervisor_id)?' selected':'')+'>'+esc((person.name||'')+' '+(person.surname||''))+'</option>').join('');
     const suggestions=(d.suggestions||[]).map((s,index)=>{
@@ -790,6 +792,22 @@ async function showRoster(id){
     document.querySelectorAll('[data-edit-times]').forEach(button=>{
       const person=d.crew.find(member=>Number(member.user_id)===Number(button.dataset.editTimes));
       button.onclick=()=>editAttendanceTimes(id,person,button);
+    });
+    document.querySelectorAll('[data-undo-checkout]').forEach(button=>{
+      const person=d.crew.find(member=>Number(member.user_id)===Number(button.dataset.undoCheckout));
+      button.onclick=async()=>{
+        if(button.disabled)return;
+        button.disabled=true;
+        try{
+          await saveAttendanceTimes(id,person,{undoCheckOut:true});
+          notice('Check-out undone.');
+          if(button.isConnected)await showRoster(id);
+        }catch(error){
+          notice(error.message);
+        }finally{
+          button.disabled=false;
+        }
+      };
     });
     document.querySelectorAll('[data-attendance]').forEach(select=>select.onchange=async()=>{if(!select.value)return;try{await api('/api/supervisor/events/'+id+'/attendance','POST',{staffUserId:Number(select.dataset.attendance),status:select.value});notice('Attendance recorded.');showRoster(id)}catch(error){notice(error.message)}});
   }catch(error){notice(error.message)}

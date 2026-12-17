@@ -1479,16 +1479,16 @@ async function staffCheckOut(env,user,eventId){
   if(!event||event.status==='cancelled')return respond({error:'Check-out is not available for this event.'},400);
   if(!event.checked_in_at)return respond({error:'Check in before checking out.'},409);
   if(event.checked_out_at)return respond({ok:true,alreadyCheckedOut:true,status:event.attendance_status,hoursWorked:attendanceHours(event.checked_in_at,event.checked_out_at),checkedOutAt:event.checked_out_at});
-  const checkout=await env.DB.prepare('UPDATE attendance SET checked_out_at=CURRENT_TIMESTAMP,recorded_by=?,recorded_at=CURRENT_TIMESTAMP WHERE event_id=? AND user_id=? AND checked_in_at IS NOT NULL AND checked_out_at IS NULL RETURNING checked_out_at').bind(user.id,eventId,user.id).first();
+  const checkout=await env.DB.prepare('UPDATE attendance SET checked_out_at=CURRENT_TIMESTAMP,recorded_by=?,recorded_at=CURRENT_TIMESTAMP WHERE event_id=? AND user_id=? AND checked_in_at IS NOT NULL AND checked_out_at IS NULL RETURNING status,checked_in_at,checked_out_at').bind(user.id,eventId,user.id).first();
   if(!checkout)return respond({error:'Your check-out has already been recorded. Refresh and try again.'},409);
-  const hoursWorked=attendanceHours(event.checked_in_at,checkout.checked_out_at);
+  const hoursWorked=attendanceHours(checkout.checked_in_at,checkout.checked_out_at);
   await audit(env,user,'attendance.self_checked_out','event',eventId,'Self check-out');
   if(event.supervisor_id&&Number(event.supervisor_id)!==Number(user.id)){
     const description=user.name+' '+user.surname+' has checked out'+(hoursWorked===null?'': ' after '+hoursWorked.toFixed(2)+' hours')+'.';
     if(event.supervisor_email)await email(env,event.supervisor_id,'Crew check-out: '+event.title,eventEmailBody(description,event),event.supervisor_email,event.supervisor_name);
     await push(env,event.supervisor_id,'Crew check-out: '+event.title,description,'/',eventId);
   }
-  return respond({ok:true,status:event.attendance_status,hoursWorked,checkedOutAt:checkout.checked_out_at});
+  return respond({ok:true,status:checkout.status,hoursWorked,checkedOutAt:checkout.checked_out_at});
 }
 async function recordAttendance(request,env,user,eventId){
   
@@ -1516,7 +1516,8 @@ async function correctAttendanceTimes(request,env,user,eventId){
     return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can correct attendance times.'},403);
   }
   const body=await request.json().catch(()=>null),staffUserId=Number(body?.staffUserId);
-  const reason=typeof body?.reason==='string'&&safeText(body.reason,500);
+  const undo=body?.undoCheckOut===true;
+  const reason=undo?'Checked out by mistake':typeof body?.reason==='string'&&safeText(body.reason,500);
   if(!Number.isSafeInteger(staffUserId)||staffUserId<1||!reason){
     return respond({error:'Choose a confirmed crew member and enter a reason of up to 500 characters.'},400);
   }
@@ -1531,21 +1532,24 @@ async function correctAttendanceTimes(request,env,user,eventId){
     return respond({error:'Attendance times have changed. Refresh the roster and try again.'},409);
   }
 
-  const start=correctionTime(body.checkedInAt);
-  const hasCheckout=body.checkedOutAt!=null&&body.checkedOutAt!=='';
-  const end=hasCheckout?correctionTime(body.checkedOutAt):null;
-  if(!Number.isFinite(start)||(hasCheckout&&!Number.isFinite(end)))return respond({error:'Enter valid attendance times.'},400);
-  if(end!==null&&end<=start)return respond({error:'Check-out must be after check-in.'},400);
-  const day=eventDayKey(databaseTimeMillis(target.starts_at));
-  const call=databaseTimeMillis(target.call_time||target.starts_at);
-  const startOfDay=Date.parse(day+'T00:00:00+02:00');
-  const earliest=Number.isFinite(call)?Math.min(startOfDay,call-60*60*1000):startOfDay;
-  const latest=databaseTimeMillis(target.ends_at)+12*60*60*1000;
-  if(!Number.isFinite(earliest)||!Number.isFinite(latest)||start<earliest||start>latest||(end!==null&&end>latest)){
-    return respond({error:'Choose times on the event day or within 12 hours after the event ends.'},400);
+  let checkedInAt=target.checked_in_at,checkedOutAt=null;
+  if(!undo){
+    const start=correctionTime(body.checkedInAt);
+    const hasCheckout=body.checkedOutAt!=null&&body.checkedOutAt!=='';
+    const end=hasCheckout?correctionTime(body.checkedOutAt):null;
+    if(!Number.isFinite(start)||(hasCheckout&&!Number.isFinite(end)))return respond({error:'Enter valid attendance times.'},400);
+    if(end!==null&&end<=start)return respond({error:'Check-out must be after check-in.'},400);
+    const day=eventDayKey(databaseTimeMillis(target.starts_at));
+    const call=databaseTimeMillis(target.call_time||target.starts_at);
+    const startOfDay=Date.parse(day+'T00:00:00+02:00');
+    const earliest=Number.isFinite(call)?Math.min(startOfDay,call-60*60*1000):startOfDay;
+    const latest=databaseTimeMillis(target.ends_at)+12*60*60*1000;
+    if(!Number.isFinite(earliest)||!Number.isFinite(latest)||start<earliest||start>latest||(end!==null&&end>latest)){
+      return respond({error:'Choose times on the event day or within 12 hours after the event ends.'},400);
+    }
+    if(start!==databaseTimeMillis(target.checked_in_at))checkedInAt=new Date(start).toISOString();
+    if(end!==null)checkedOutAt=end===databaseTimeMillis(target.checked_out_at)?target.checked_out_at:new Date(end).toISOString();
   }
-  const checkedInAt=start===databaseTimeMillis(target.checked_in_at)?target.checked_in_at:new Date(start).toISOString();
-  const checkedOutAt=end===null?null:end===databaseTimeMillis(target.checked_out_at)?target.checked_out_at:new Date(end).toISOString();
   if(checkedInAt===target.checked_in_at&&checkedOutAt===target.checked_out_at)return respond({ok:true});
   const [updated]=await env.DB.batch([
     env.DB.prepare("UPDATE attendance SET checked_in_at=?,checked_out_at=?,recorded_by=?,recorded_at=CURRENT_TIMESTAMP"+

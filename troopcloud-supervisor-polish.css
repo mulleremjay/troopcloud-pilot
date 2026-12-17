@@ -1,2 +1,121 @@
 /* Desktop/supervisor refinement layer. */
 .event-filter select{appearance:none;-webkit-appearance:none;background:#102b49!important;color:#edf7ff!important;border:1px solid rgba(111,187,236,.42)!important;border-radius:13px!important;padding:12px 42px 12px 14px!important;background-image:linear-gradient(45deg,transparent 50%,#77dfca 50%),linear-gradient(135deg,#77dfca 50%,transparent 50%)!important;background-position:calc(100% - 18px) 50%,calc(100% - 13px) 50%!important;background-size:6px 6px,6px 6px!important;background-repeat:no-repeat!important}.event-filter{color:#a8c8e5!important}.tc-password-label{position:relative}.tc-password-label input{padding-right:48px!important}.tc-password-eye{position:absolute;right:7px;bottom:7px;width:34px;height:34px;display:grid;place-items:center;border:0;border-radius:9px;background:transparent;color:#8eb7dd;cursor:pointer}:is(.tc-password-eye,.password-visibility) svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}:is(.tc-password-eye,.password-visibility).showing{color:#6ce1c5;background:rgba(92,215,192,.1)}.tc-lock-note{margin:9px 0 0!important;color:#9ab8d6!important;font-size:11px!important;line-height:1.4}.tc-capacity{display:flex;align-items:center;gap:7px;margin-top:7px}.tc-capacity i{display:block;flex:1;max-width:120px;height:5px;overflow:hidden;border-radius:999px;background:rgba(151,190,223,.2)}.tc-capacity i span{display:block;height:100%;border-radius:inherit;background:#64dfc4}.tc-capacity.almost i span{background:#f7bd5d}.tc-capacity.full i span{background:#f17d92}.tc-capacity b{font-size:10px;color:#82dfc8}.tc-capacity.almost b{color:#ffd47e}.tc-capacity.full b{color:#ffacba}.tc-role-why{display:block;margin:0 7px 0 0;color:#a9c5dd!important;font-size:10px!important;font-weight:700}@media(min-width:900px){.pilot-app{max-width:1120px!important;padding-bottom:128px!important}.event-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.event-upcoming .event-summary{min-height:116px}.event-upcoming .event-art{width:88px!important;height:88px!important;flex-basis:88px!important;border-radius:16px!important}.bottom{max-width:860px;left:50%!important;right:auto!important;transform:translateX(-50%);border:1px solid rgba(91,158,213,.28);border-bottom:0;border-radius:20px 20px 0 0;gap:20px!important;padding-left:30px!important;padding-right:30px!important;box-shadow:0 -10px 28px rgba(0,0,0,.15)}.bottom button{flex:1 1 0!important;max-width:112px}.header-actions #refreshLive{width:42px;min-width:42px;padding:0;font-size:0}.header-actions #refreshLive::before{content:'↻';font-size:20px;line-height:1}.header-actions #installApp{font-size:12px}.brand-footer{margin-bottom:32px}}@media(max-width:680px){.tc-password-eye{right:5px;bottom:6px}.tc-role-why{margin:0 4px 0 0}.pilot-app{padding-bottom:calc(150px + env(safe-area-inset-bottom))!important}}
+
+/* Event roster and Operations Centre controls share the same native select styling. */
+:root :is(.roster-page .form-section,.operations-page .tc-event-delete-controls) select {
+  appearance: none;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--tc-control-height);
+  padding: 9px 38px 9px 12px !important;
+  border: 1px solid var(--line);
+  border-radius: var(--tc-control-radius);
+  color: var(--text) !important;
+  color-scheme: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  background: linear-gradient(45deg,transparent 50%,var(--mint) 50%) calc(100% - 18px) 50% / 6px 6px no-repeat,
+    linear-gradient(135deg,var(--mint) 50%,transparent 50%) calc(100% - 13px) 50% / 6px 6px no-repeat
+    var(--panel) !important;
+}
+
+:is(.roster-page,.operations-page) select option {
+  background-color: var(--panel);
+  color: var(--text);
+}
+
+.roster-supervisor-controls {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.roster-supervisor-controls select {width: 100%}
+
+.roster-supervisor-controls > label,
+.operations-page .shift > :is(div,span) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.roster-crew-list,.roster-page .roster-suggestions {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 12px;
+  margin: 16px 0 0;
+}
+
+.roster-page .roster-suggestions {
+  list-style: none;
+  padding: 0;
+}
+
+.roster-page .roster-crew,.roster-suggestions > li {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 12px;
+  margin: 0;
+  padding: clamp(12px,3vw,16px);
+  border: 1px solid var(--line);
+  border-radius: var(--tc-control-radius);
+  background: var(--panel-2);
+  overflow-wrap: anywhere;
+}
+
+.roster-page .roster-crew strong {
+  font-size: 15px;
+}
+
+.roster-crew strong > span[role="img"] {
+  display: inline-flex;
+  margin: 0 0 0 4px;
+  vertical-align: middle;
+}
+
+.roster-suggestions small {
+  display: block;
+  margin-top: 4px;
+}
+
+.roster-actions,.roster-page #attendanceTimesForm .form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.roster-actions > .action,.roster-supervisor-controls > .action,
+.roster-page #attendanceTimesForm .form-actions > .action {
+  margin: 0;
+  text-decoration: none;
+}
+
+.roster-page .roster-actions > select {
+  width: min(100%,10rem);
+}
+
+.roster-page #attendanceTimesForm {
+  margin: 0;
+}
+
+.roster-page #attendanceTimesForm .form-actions {
+  margin-top: 12px;
+}
+
+.operations-page > :is(.form-section,.panel) {
+  min-width: 0;
+  margin-block: 16px;
+  padding: clamp(14px,3vw,22px);
+}
+
+.operations-page .stats-grid {
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+  .roster-supervisor-controls {grid-template-columns: minmax(0,1fr)}
+  .roster-page .roster-actions > select {width: 100%}
+}

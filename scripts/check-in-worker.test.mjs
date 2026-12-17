@@ -710,15 +710,31 @@ test('supervisor assessments report individual and event completion from saved r
   db.prepare("UPDATE events SET supervisor_id=7,status='completed' WHERE id=?").run(eventId);
   db.exec("INSERT INTO users (id,name,surname,mobile,email,password_hash,password_salt,role,status,tier) VALUES (8,'Second','Crew','','second@example.invalid','','','staff','active',1)");
   db.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,100,8,'confirmed')").run(eventId);
+  const otherEventId=eventId+1;
+  db.prepare("INSERT INTO events (id,title,venue,starts_at,status,supervisor_id) VALUES (?,'Another event','Venue','2026-12-15T08:00:00Z','completed',7)").run(otherEventId);
+  db.prepare("INSERT INTO event_roles (id,event_id,title,tier,capacity) VALUES (101,?,'Crew',1,4)").run(otherEventId);
+  db.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,101,?,'confirmed')").run(otherEventId,userId);
   const events=async()=> (await (await request('/api/events',undefined,supervisor)).json()).events.find(event=>event.id===eventId);
   const crew=async token=>(await (await request('/crew',undefined,token)).json()).crew;
+  const staffHistory=async staffId=>{
+    const response=await request('/api/supervisor/users/'+staffId+'/history',undefined,supervisor);
+    assert.equal(response.status,200);
+    const {shifts}=await response.json();
+    return Object.fromEntries(shifts.map(shift=>[shift.event_id,shift.assessment_complete]));
+  };
   assert.equal((await events()).assessmentComplete,false);
   assert.deepEqual((await crew(supervisor)).map(person=>person.assessment_complete),[false,false]);
   db.prepare("INSERT INTO supervisor_ratings (event_id,supervisor_id,staff_user_id,attendance,readiness,service) VALUES (?,7,1,5,5,5)").run(eventId);
   assert.equal((await events()).assessmentComplete,false);
   assert.deepEqual((await crew(supervisor)).map(person=>person.assessment_complete),[true,false]);
   assert.ok((await crew(sessionToken)).every(person=>!Object.hasOwn(person,'assessment_complete')));
-  db.prepare("INSERT INTO supervisor_ratings (event_id,supervisor_id,staff_user_id,attendance,readiness,service) VALUES (?,7,8,5,5,5)").run(eventId);
+  assert.deepEqual(await staffHistory(userId),{[eventId]:1,[otherEventId]:0});
+  assert.deepEqual(await staffHistory(8),{[eventId]:0});
+  const saved=await request('/api/supervisor/events/'+eventId+'/ratings',{
+    staffUserId:8,attendance:5,readiness:5,service:5
+  },supervisor);
+  assert.equal(saved.status,200);
+  assert.deepEqual(await staffHistory(8),{[eventId]:1});
   assert.equal((await events()).assessmentComplete,true);
   assert.ok((await crew(supervisor)).every(person=>person.assessment_complete));
 });

@@ -702,3 +702,23 @@ test('push controls target the current device and send at most three tests to th
   assert.equal((await request('/api/logout',{pushEndpoint:''})).status,200);
   assert.equal(db.prepare('SELECT COUNT(*) total FROM push_subscriptions WHERE user_id=?').get(userId).total,1);
 });
+
+
+test('supervisor assessments report individual and event completion from saved ratings', async t=>{
+  const {db,request,addSupervisor}=fixture(t);
+  const supervisor=addSupervisor(7);
+  db.prepare("UPDATE events SET supervisor_id=7,status='completed' WHERE id=?").run(eventId);
+  db.exec("INSERT INTO users (id,name,surname,mobile,email,password_hash,password_salt,role,status,tier) VALUES (8,'Second','Crew','','second@example.invalid','','','staff','active',1)");
+  db.prepare("INSERT INTO shift_assignments (event_id,role_id,user_id,status) VALUES (?,100,8,'confirmed')").run(eventId);
+  const events=async()=> (await (await request('/api/events',undefined,supervisor)).json()).events.find(event=>event.id===eventId);
+  const crew=async token=>(await (await request('/crew',undefined,token)).json()).crew;
+  assert.equal((await events()).assessmentComplete,false);
+  assert.deepEqual((await crew(supervisor)).map(person=>person.assessment_complete),[false,false]);
+  db.prepare("INSERT INTO supervisor_ratings (event_id,supervisor_id,staff_user_id,attendance,readiness,service) VALUES (?,7,1,5,5,5)").run(eventId);
+  assert.equal((await events()).assessmentComplete,false);
+  assert.deepEqual((await crew(supervisor)).map(person=>person.assessment_complete),[true,false]);
+  assert.ok((await crew(sessionToken)).every(person=>!Object.hasOwn(person,'assessment_complete')));
+  db.prepare("INSERT INTO supervisor_ratings (event_id,supervisor_id,staff_user_id,attendance,readiness,service) VALUES (?,7,8,5,5,5)").run(eventId);
+  assert.equal((await events()).assessmentComplete,true);
+  assert.ok((await crew(supervisor)).every(person=>person.assessment_complete));
+});

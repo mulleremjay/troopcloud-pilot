@@ -14,7 +14,7 @@ const manageEventState=event=>{
 };
 function manageEventCard(event){
   const stateInfo=manageEventState(event),started=Date.parse(event.startsAt||event.starts_at)<=Date.now(),completed=String(event.status||'').toLowerCase()==='completed',canRateSupervisor=completed&&event.supervisorId&&Number(event.supervisorId)!==Number(state.user?.id);
-  const actions='<div class="manage-event-actions"><button class="action" data-manage-roster="'+event.id+'">Roster</button><button class="action outline" data-manage-event="'+event.id+'">Event details</button>'+(completed?'<button class="action outline" data-manage-rate="'+event.id+'">Rate crew</button>'+(canRateSupervisor?'<button class="action outline" data-manage-rate-supervisor="'+event.id+'">Rate supervisor</button>':''):started?'<button class="action outline" data-manage-complete="'+event.id+'">Complete event</button>':'')+'</div>';
+  const actions='<div class="manage-event-actions"><button class="action" data-manage-roster="'+event.id+'">Roster</button><button class="action outline" data-manage-event="'+event.id+'">Event details</button>'+(completed?'<button class="action outline" data-manage-rate="'+event.id+'">'+(event.assessmentComplete?'Rating complete':'Rate crew')+'</button>'+(canRateSupervisor?'<button class="action outline" data-manage-rate-supervisor="'+event.id+'">Rate supervisor</button>':''):started?'<button class="action outline" data-manage-complete="'+event.id+'">Complete event</button>':'')+'</div>';
   return '<article class="manage-event-card"><header class="event-card-header">'+eventCardHeading(event,'<span class="eyebrow">EVENT</span><h3 class="event-card-title">'+manageEscape(event.title)+'</h3><p>'+manageDate(event.startsAt||event.starts_at)+' · '+manageEscape(event.venue||'Venue to be confirmed')+'</p>')+'<span class="manage-event-status '+stateInfo.tone+'">'+stateInfo.label+'</span></header><div class="manage-event-roles">'+(event.roles||[]).map(role=>'<span>'+manageEscape(role.title)+' <small>Tier '+role.tier+' · '+Math.max(0,Number(role.capacity||0)-Number(role.assigned||0))+' open</small></span>').join('')+'</div>'+actions+'</article>';
 }
 function manageStaffCard(member){
@@ -150,3 +150,4 @@ async function profileDashboard(){
     document.querySelector('#removeProfilePhoto').onclick=async()=>{if(!await tcConfirm('Your initials will be shown instead.',{title:'Remove profile photo',confirmLabel:'Remove photo',danger:true}))return;closeMenu();try{const out=await api('/api/profile/photo','DELETE');if(!out.ok)throw new Error('Could not remove profile photo.');notice('Profile picture removed.');profileDashboard()}catch(error){notice(error.message||'Could not remove profile photo.')}};
   }catch(error){notice(error.message)}
 }
+

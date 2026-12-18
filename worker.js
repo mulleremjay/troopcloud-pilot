@@ -139,6 +139,7 @@ async function api(request, env, url, ctx) {
     if(eventManagementRoute&&!await canManageEvent(env,user,eventId))return respond({error:'Only assigned event supervisors or an Owner/Co-owner can manage this event.'},403);
     if(assignmentManagementRoute&&!await canManageAssignment(env,user,lastNumber(path)))return respond({error:'Only assigned event supervisors or an Owner/Co-owner can manage this assignment.'},403);
     if (method === 'GET' && path === '/api/supervisor/accounts') return supervisorAccounts(env,user);
+    if (method === 'POST' && path === '/api/supervisor/accounts') return createSupervisor(request,env,user);
     if (method === 'POST' && /\/api\/supervisor\/accounts\/\d+\/promote$/.test(path)) return promoteSupervisor(request,env,user,numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/accounts\/\d+\/demote$/.test(path)) return demoteSupervisor(env,user,numberIn(path));
     if (method === 'POST' && path === '/api/supervisor/ownership/code') return createCoOwnerCode(request,env,user);
@@ -796,6 +797,26 @@ async function financeDocumentAccess(env,user){if(!await hasOwnerAccess(env,user
 async function grantFinanceDocumentAccess(env,actor,id){if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required to manage finance-document permissions.'},403);const target=await env.DB.prepare("SELECT u.id,u.name,u.email,CASE WHEN o.role='co_owner' THEN 1 ELSE 0 END is_co_owner FROM users u LEFT JOIN owner_access o ON o.user_id=u.id WHERE u.id=? AND u.role='supervisor' AND u.status='active'").bind(id).first();if(!target)return respond({error:'Choose an active supervisor.'},404);if(await isOwner(env,target)||target.is_co_owner)return respond({error:'The Owner and Co-owner already have finance-document access.'},400);await env.DB.prepare("INSERT INTO finance_document_access (user_id,granted_by,granted_at) VALUES (?,?,CURRENT_TIMESTAMP) ON CONFLICT(user_id) DO UPDATE SET granted_by=excluded.granted_by,granted_at=CURRENT_TIMESTAMP").bind(target.id,actor.id).run();await audit(env,actor,'finance_document_access.granted','user',target.id,'Finance-document administrator granted');await email(env,target.id,'Finance document access granted','You have been authorised to process secure bank confirmation documents in TroopCloud. This access is limited to the document workflow: each download is recorded and removes the stored original.',target.email,target.name);await push(env,target.id,'Finance document access granted','You can now process secure bank confirmation documents.','/');return respond({ok:true})}
 async function revokeFinanceDocumentAccess(env,actor,id){if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required to manage finance-document permissions.'},403);const target=await env.DB.prepare("SELECT u.id,u.name,u.email,CASE WHEN o.role='co_owner' THEN 1 ELSE 0 END is_co_owner FROM users u LEFT JOIN owner_access o ON o.user_id=u.id WHERE u.id=? AND u.role='supervisor'").bind(id).first();if(!target)return respond({error:'Supervisor account not found.'},404);if(await isOwner(env,target)||target.is_co_owner)return respond({error:'Owner and Co-owner access is managed separately and cannot be removed here.'},400);await env.DB.prepare('DELETE FROM finance_document_access WHERE user_id=?').bind(target.id).run();await audit(env,actor,'finance_document_access.revoked','user',target.id,'Finance-document administrator removed');await email(env,target.id,'Finance document access removed','Your secure bank-confirmation document access has been removed. You can continue using your Supervisor Level operational tools, but bank confirmation documents are no longer available to your account.',target.email,target.name);return respond({ok:true})}
 async function supervisorAccounts(env,user){const [owner,co,supervisors,staff]=await Promise.all([isOwner(env,user),hasOwnerAccess(env,user),env.DB.prepare("SELECT u.id,u.name,u.surname,u.email,u.status,u.created_at,CASE WHEN u.status='active' THEN u.mobile END AS mobile,CASE WHEN o.role='co_owner' THEN 'co_owner' ELSE 'supervisor' END access_role FROM users u LEFT JOIN owner_access o ON o.user_id=u.id WHERE u.role='supervisor' ORDER BY u.id").all(),env.DB.prepare("SELECT id,name,surname,email,tier FROM users WHERE role='staff' AND status='active' ORDER BY name,surname").all()]);const first=await env.DB.prepare("SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1").first();return respond({ownerId:Number(first.id),isOwner:owner,canManage:co,supervisors:supervisors.results,staff:staff.results})}
+async function createSupervisor(request,env,actor){
+  if(!await isOwner(env,actor))return respond({error:'Only the Owner can create supervisor accounts.'},403);
+  const body=await request.json().catch(()=>({}));
+  const verified=await verifyMfaAction(request,env,actor,body.mfaCode,'supervisor.create');
+  if(verified)return verified;
+  const name=strictText(body.name,60),surname=strictText(body.surname,60),address=normalEmail(body.email);
+  if(!name||!surname||!address)return respond({error:'Enter a valid name, surname and email address.'},400);
+  if(await env.DB.prepare('SELECT id FROM users WHERE email=?').bind(address).first())return respond({error:'This email address is already registered. Promote the active staff account instead.'},409);
+  // The account has an unshared random password; the recipient chooses their own via password reset.
+  const pass=await passwordHash(crypto.randomUUID()+crypto.randomUUID());
+  let created;
+  try{
+    created=await env.DB.prepare("INSERT INTO users (name,surname,mobile,email,password_hash,password_salt,role,status,tier) VALUES (?,?,'',?,?,?,'supervisor','active',3)").bind(name,surname,address,pass.hash,pass.salt).run();
+  }catch(error){
+    if(await env.DB.prepare('SELECT id FROM users WHERE email=?').bind(address).first())return respond({error:'This email address is already registered. Promote the active staff account instead.'},409);
+    throw error;
+  }
+  await audit(env,actor,'supervisor.created','user',created.meta.last_row_id,'');
+  return respond({ok:true},201);
+}
 async function promoteSupervisor(request,env,actor,id){
   if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required.'},403);
   const body=await request.json().catch(()=>({})),verified=await verifyMfaAction(request,env,actor,body.mfaCode,'supervisor.promote');
@@ -1038,8 +1059,8 @@ async function profile(env,user) {
 }
 async function saveProfile(request,env,user) {
   const body=await request.json();
-  const name=strictText(body.name||user.name,60),surname=strictText(body.surname||user.surname,60),mobile=phoneText(body.mobile||user.mobile),region=strictText(body.region,60),emergencyName=strictText(body.emergencyName,80),emergencyPhone=phoneText(body.emergencyPhone),experience=safeText(body.experience||'',1200);
-  if(!name||!surname||!mobile||!region||!emergencyName||!emergencyPhone||!body.termsAccepted)return respond({error:'Complete the required fields (phone numbers may only contain digits, spaces, + and -) and accept the staffing policy.'},400);
+  const name=strictText(body.name||user.name,60),surname=strictText(body.surname||user.surname,60),mobileInput=body.mobile===undefined?user.mobile:String(body.mobile).trim(),mobile=mobileInput?phoneText(mobileInput):user.role==='supervisor'?'':null,region=strictText(body.region,60),emergencyName=strictText(body.emergencyName,80),emergencyInput=String(body.emergencyPhone||'').trim(),emergencyPhone=emergencyInput?phoneText(emergencyInput):user.role==='supervisor'?'':null,experience=safeText(body.experience||'',1200);
+  if(!name||!surname||mobile===null||!region||(user.role!=='supervisor'&&!emergencyName)||emergencyPhone===null||!body.termsAccepted)return respond({error:'Complete the required fields (phone numbers may only contain digits, spaces, + and -) and accept the staffing policy.'},400);
   if(experience===null)return respond({error:'Event experience is too long or contains characters that are not allowed.'},400);
   await env.DB.prepare("UPDATE users SET name=?,surname=?,mobile=?,region=?,has_transport=?,emergency_name=?,emergency_phone=?,event_experience=?,profile_completed=1,terms_accepted_at=COALESCE(terms_accepted_at,CURRENT_TIMESTAMP) WHERE id=?").bind(name,surname,mobile,region,body.hasTransport?1:0,emergencyName,emergencyPhone,experience,user.id).run();
   return respond({ok:true});

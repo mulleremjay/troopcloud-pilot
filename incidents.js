@@ -145,17 +145,19 @@ function notify(env, services, incidentId, recipients, subject, text, sendPush, 
   return Promise.all([...emailJobs,pushJob]);
 }
 
-function incidentLeadership(env, eventId) {
-  return env.DB.prepare(ACTIVE_SUPERVISORS+
-    " AND id IN ((SELECT supervisor_id FROM events WHERE id=?), (SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1))")
-    .bind(eventId).all();
+async function incidentLeadership(env, services, eventId) {
+  const [team, owner] = await Promise.all([
+    eventId == null ? [] : services.eventSupervisors(env,eventId),
+    env.DB.prepare(ACTIVE_SUPERVISORS+" AND id=(SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1)").first()
+  ]);
+  return [...new Map([...team,...(owner?[owner]:[])].map(person=>[Number(person.id),person])).values()];
 }
 
 async function notifyLeadership(env, services, incidentId, eventId, priority, origin) {
   const sendPush = urgent(priority);
-  const {results} = eventId == null && sendPush
-    ? await env.DB.prepare(ACTIVE_SUPERVISORS).all()
-    : await incidentLeadership(env,eventId);
+  const results = eventId == null && sendPush
+    ? (await env.DB.prepare(ACTIVE_SUPERVISORS).all()).results
+    : await incidentLeadership(env,services,eventId);
   const label = {critical:'Critical',high:'High',not_affecting:'Not affecting work',can_wait:'Can wait'}[priority];
   await notify(env,services,incidentId,results,label+' incident #'+incidentId,
     'An incident needs your attention. Sign in to see the report.',sendPush,origin);
@@ -173,7 +175,7 @@ async function notifyLeadershipOfNote(env, services, incidentId, origin) {
   if (!incident) return;
   const assignee = incident.assigned_to == null ? null :
     await env.DB.prepare(ACTIVE_SUPERVISORS+' AND id=?').bind(incident.assigned_to).first();
-  const recipients = assignee ? [assignee] : (await incidentLeadership(env,incident.event_id)).results;
+  const recipients = assignee ? [assignee] : await incidentLeadership(env,services,incident.event_id);
   if (!recipients.length) return;
 
   // Reserve the rolling cooldown in the database before sending either channel.

@@ -40,6 +40,8 @@ const replacement={id:92,user_id:92,role_id:11,name:'Jamie',surname:'Replacement
 const rosterAttendance={id:19,user_id:96,name:'Jules',surname:'Crew',mobile:'082 111-2233',role_title:'Crew',tier:1,status:'confirmed',
   attendance_status:'checked_in',checked_in_at:'2027-01-15 09:30:00',checked_out_at:'2027-01-15T13:00:00Z',hours_worked:3.5};
 const attendanceChanges=[];
+const additionalSupervisor={id:226,name:'Morgan',surname:'Supervisor'};
+let rosterSupervisorAdded=false;
 const notificationHistory=Array.from({length:55},(_,index)=>({
   id:55-index,subject:'Staffing update '+(55-index),body:'An update for the crew.',created_at:now,target:{view:'shifts'}
 }));
@@ -301,8 +303,16 @@ const server=createServer(async(request,response)=>{
         {id:17,user_id:92,name:'Test',surname:'Crew',mobile:managedStaff.mobile,role_title:'Crew',tier:1,status:'confirmed',attendance_status:'no_show',has_push:1},
         {id:18,user_id:94,name:'Casey',surname:'Applicant',mobile:'+27 82 555-6677',role_title:'Crew',tier:1,status:'requested'},
         rosterAttendance
-      ],supervisors:[user],suggestions:[replacement]
+      ],supervisors:[user,additionalSupervisor],suggestions:[replacement],teamAvailable:true,canEditSupervisorTeam:true,
+      additionalSupervisors:rosterSupervisorAdded?[additionalSupervisor]:[]
     });
+    if(url.pathname==='/api/supervisor/events/1/additional-supervisors'&&request.method==='POST'){
+      const change=JSON.parse(await readRequest(request));
+      assert.equal(change.supervisorId,additionalSupervisor.id);
+      assert.ok(['add','remove'].includes(change.action));
+      rosterSupervisorAdded=change.action==='add';
+      return json(response,{ok:true});
+    }
     if(url.pathname==='/api/supervisor/events/1/attendance/times'&&request.method==='POST'){
       const change=JSON.parse(await readRequest(request));
       attendanceChanges.push(change);
@@ -536,6 +546,13 @@ try{
   const correctionRow=page.locator('.shift').filter({hasText:'Jules Crew'});
   await correctionRow.getByText('Check-in: 2027-01-15 11:30:00',{exact:true}).waitFor();
   await correctionRow.getByText('Check-out: 2027-01-15 15:00:00',{exact:true}).waitFor();
+  await page.getByLabel('Additional supervisor',{exact:true}).selectOption(String(additionalSupervisor.id));
+  await page.getByRole('button',{name:'Add supervisor',exact:true}).click();
+  const removeSupervisor=page.getByRole('button',{name:'Remove Morgan Supervisor',exact:true});
+  await removeSupervisor.waitFor();
+  await removeSupervisor.click();
+  await page.getByRole('dialog',{name:'Remove supervisor',exact:true}).getByRole('button',{name:'Remove supervisor',exact:true}).click();
+  await removeSupervisor.waitFor({state:'detached'});
   await assertSupervisorControlsFit(page,'.roster-page','select, .roster-actions .action, #assignSupervisor, #downloadAttendanceCsv');
   await correctionRow.getByRole('button',{name:'Edit times',exact:true}).click();
   const attendanceForm=page.getByRole('form',{name:'Edit attendance times',exact:true});

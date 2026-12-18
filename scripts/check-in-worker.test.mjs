@@ -738,3 +738,79 @@ test('supervisor assessments report individual and event completion from saved r
   assert.equal((await events()).assessmentComplete,true);
   assert.ok((await crew(supervisor)).every(person=>person.assessment_complete));
 });
+
+test('additional supervisors can run their assigned event and lose that access when removed', async t=>{
+  const {db,env,request,addSupervisor}=fixture(t);
+  const owner=addSupervisor(2),lead=addSupervisor(3),assistant=addSupervisor(4),unassigned=addSupervisor(5);
+  db.prepare("UPDATE events SET supervisor_id=3,event_notes='Private brief' WHERE id=?").run(eventId);
+  const roster=`/api/supervisor/events/${eventId}/roster`;
+  const team=`/api/supervisor/events/${eventId}/additional-supervisors`;
+  const leadRoute=`/api/supervisor/events/${eventId}/supervisor`;
+  const add={action:'add',supervisorId:4};
+  const remove={action:'remove',supervisorId:4};
+  const revoked=[];
+  env.EVENT_CHAT={idFromName:name=>name,get:room=>({fetch:async (url,options)=>{
+    if(url.endsWith('/revoke'))revoked.push({room,...JSON.parse(options.body)});
+    return new Response('{}');
+  }})};
+
+  assert.equal((await request(roster,undefined,assistant)).status,403);
+  assert.equal((await request(team,add,unassigned)).status,403);
+  assert.equal((await request(team,{...add,supervisorId:1},lead)).status,400);
+  assert.equal((await request(team,{...add,supervisorId:3},lead)).status,400);
+  assert.equal((await request(team,add,lead)).status,200);
+  assert.equal((await (await request(team,add,owner)).json()).unchanged,true);
+  const data=await (await request(roster,undefined,assistant)).json();
+  assert.equal(data.event.supervisor_id,3);
+  assert.deepEqual(data.additionalSupervisors,[{id:4,name:'Test',surname:'Supervisor'}]);
+  assert.equal(data.canEditSupervisorTeam,false);
+  assert.equal((await request('/api/supervisor/events/1/roster',undefined,assistant)).status,403);
+  assert.equal((await request(leadRoute,{supervisorId:4},assistant)).status,403);
+  assert.equal((await request(team,{...add,supervisorId:5},assistant)).status,403);
+  assert.equal((await request(`/api/supervisor/events/${eventId}/crew-contacts`,undefined,assistant)).status,200);
+  const event=await (await request('/api/events/'+eventId,undefined,assistant)).json();
+  assert.equal(event.event.event_notes,'Private brief');
+  const eventList=await (await request('/api/events',undefined,assistant)).json();
+  assert.equal(eventList.events.find(event=>event.id===eventId).isAssignedSupervisor,true);
+  for(const path of ['/api/calendar?view=today','/api/my-shifts']){
+    const {shifts}=await (await request(path,undefined,assistant)).json();
+    assert.equal(shifts.length,1);
+    assert.equal(shifts[0].role_title,'Additional supervisor');
+    assert.equal(shifts[0].is_supervisor,1);
+  }
+  const chat=await (await request('/messages',undefined,assistant)).json();
+  assert.equal(chat.canModerate,true);
+  assert.ok(chat.presence.some(person=>person.user_id===4));
+  assert.equal((await request(`/api/events/${eventId}/members/4/photo`,undefined,sessionToken)).status,200);
+  assert.equal((await request('/check-in',{})).status,200);
+  assert.deepEqual(db.prepare("SELECT user_id FROM notification_log WHERE channel='email' AND subject LIKE 'Crew check-in:%' ORDER BY user_id").all().map(row=>row.user_id),[3,4]);
+  assert.equal((await request(`/api/supervisor/events/${eventId}/attendance`,{staffUserId:1,status:'late'},assistant)).status,200);
+  assert.equal((await request(team,remove,lead)).status,200);
+  assert.equal((await request(roster,undefined,assistant)).status,403);
+  assert.equal((await request('/messages',undefined,assistant)).status,403);
+  assert.deepEqual(revoked.map(item=>item.userId),[4]);
+  assert.equal(db.prepare('SELECT supervisor_id FROM events WHERE id=?').get(eventId).supervisor_id,3);
+  assert.equal((await request(roster,undefined,lead)).status,200);
+  assert.equal((await request(team,add,owner)).status,200);
+  assert.equal((await request(leadRoute,{supervisorId:4},owner)).status,200);
+  assert.equal(db.prepare('SELECT supervisor_id FROM events WHERE id=?').get(eventId).supervisor_id,4);
+  assert.equal(db.prepare('SELECT COUNT(*) total FROM event_supervisors').get().total,0);
+  assert.equal((await request(roster,undefined,lead)).status,403);
+});
+
+test('existing lead rosters work before migration and can add supervisors after it', async t=>{
+  const {db,request,addSupervisor}=fixture(t);
+  const lead=addSupervisor(2);
+  addSupervisor(3);
+  db.exec('DROP TABLE event_supervisors');
+  db.prepare('UPDATE events SET supervisor_id=2 WHERE id=?').run(eventId);
+  const team=`/api/supervisor/events/${eventId}/additional-supervisors`;
+  const add={action:'add',supervisorId:3};
+  const getRoster=async()=>await (await request(`/api/supervisor/events/${eventId}/roster`,undefined,lead)).json();
+  assert.equal((await getRoster()).teamAvailable,false);
+  assert.equal((await request(team,add,lead)).status,503);
+  db.exec(readFileSync(new URL('../migrations/0007_event_supervisors.sql',import.meta.url),'utf8'));
+  assert.equal((await getRoster()).teamAvailable,true);
+  assert.equal((await request(team,add,lead)).status,200);
+  assert.equal((await getRoster()).additionalSupervisors[0].id,3);
+});

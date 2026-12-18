@@ -13,7 +13,7 @@ const requestContext = new AsyncLocalStorage();
 const DUMMY_SALT = 'AAAAAAAAAAAAAAAAAAAAAA==';
 const MAX_STAFF_TIER = 4;
 const SESSION_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
-const incidentServices = { respond, tooMany, defer, email, emailNow, emailReady, pushMany };
+const incidentServices = { respond, tooMany, defer, email, emailNow, emailReady, pushMany, eventSupervisors };
 
 function parseStaffTier(value){
   if(typeof value!=='number'&&typeof value!=='string')return null;
@@ -136,8 +136,8 @@ async function api(request, env, url, ctx) {
   if (user.role === 'supervisor') {
     const eventManagementRoute=/^\/api\/supervisor\/events\/\d+(?:\/(?:roster|crew-contacts|supervisor|update|roles|assign|checkin-location|image|remind|status|complete|ratings|attendance|chat-mute))?$/.test(path);
     const assignmentManagementRoute=/^\/api\/supervisor\/assignments\/\d+\/(?:approve|decline|standby|promote|remove)$/.test(path);
-    if(eventManagementRoute&&!await canManageEvent(env,user,eventId))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this event.'},403);
-    if(assignmentManagementRoute&&!await canManageAssignment(env,user,lastNumber(path)))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this assignment.'},403);
+    if(eventManagementRoute&&!await canManageEvent(env,user,eventId))return respond({error:'Only assigned event supervisors or an Owner/Co-owner can manage this event.'},403);
+    if(assignmentManagementRoute&&!await canManageAssignment(env,user,lastNumber(path)))return respond({error:'Only assigned event supervisors or an Owner/Co-owner can manage this assignment.'},403);
     if (method === 'GET' && path === '/api/supervisor/accounts') return supervisorAccounts(env,user);
     if (method === 'POST' && /\/api\/supervisor\/accounts\/\d+\/promote$/.test(path)) return promoteSupervisor(request,env,user,numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/accounts\/\d+\/demote$/.test(path)) return demoteSupervisor(env,user,numberIn(path));
@@ -168,9 +168,10 @@ async function api(request, env, url, ctx) {
     if (method === 'POST' && /\/api\/supervisor\/assignments\/\d+\/promote$/.test(path)) return promoteStandbyAssignment(env,user,numberIn(path));
     if (method === 'POST' && /\/api\/supervisor\/assignments\/\d+\/remove$/.test(path)) return removeAssignment(request,env,user,numberIn(path));
     if (method === 'POST' && path === '/api/supervisor/events') return createEvent(request, env, user);
-    if (method === 'GET' && /\/api\/supervisor\/events\/\d+\/roster$/.test(path)) return roster(env, eventId);
+    if (method === 'GET' && /\/api\/supervisor\/events\/\d+\/roster$/.test(path)) return roster(env, user, eventId);
     if (method === 'POST' && /\/api\/supervisor\/events\/\d+\/assign$/.test(path)) return assignCrew(request,env,user,eventId);
     if (method === 'GET' && /\/api\/supervisor\/events\/\d+\/crew-contacts$/.test(path)) return crewContacts(env,user,eventId);
+    if (method === 'POST' && /^\/api\/supervisor\/events\/\d+\/additional-supervisors$/.test(path)) return changeAdditionalSupervisor(request,env,user,eventId);
     if (method === 'POST' && /\/api\/supervisor\/events\/\d+\/supervisor$/.test(path)) return assignSupervisor(request,env,user,eventId);
     if (method === 'POST' && /\/api\/supervisor\/events\/\d+\/update$/.test(path)) return updateEvent(request, env, user, eventId);
     if (method === 'POST' && /\/api\/supervisor\/events\/\d+\/roles$/.test(path)) return updateEventRoles(request,env,user,eventId);
@@ -388,7 +389,8 @@ async function notifications(env,user,url){
   const conditions=[],bindings=[user.id];
   if(ids.length){conditions.push('e.id IN ('+ids.map(()=>'?').join(',')+')');bindings.push(...ids);}
   if(titles.length){conditions.push('e.title IN ('+titles.map(()=>'?').join(',')+')');bindings.push(...titles);}
-  const candidates=conditions.length?(await env.DB.prepare("SELECT e.id,e.title,e.starts_at,e.status,e.supervisor_id,a.status assignment_status FROM events e LEFT JOIN shift_assignments a ON a.event_id=e.id AND a.user_id=? WHERE "+conditions.join(' OR ')).bind(...bindings).all()).results:[];
+  const supervisorIds=eventSupervisorIds('e',conditions.length>0&&user.role==='supervisor'&&await eventSupervisorTableReady(env));
+  const candidates=conditions.length?(await env.DB.prepare("SELECT e.id,e.title,e.starts_at,e.status,(?1 IN ("+supervisorIds+")) assigned_supervisor,a.status assignment_status FROM events e LEFT JOIN shift_assignments a ON a.event_id=e.id AND a.user_id=?1 WHERE "+conditions.join(' OR ')).bind(...bindings).all()).results:[];
   const ownerAccess=candidates.length>0&&user.role==='supervisor'&&await hasOwnerAccess(env,user);
 
   const items=page.map(({topic,eventId,incidentId,...row})=>{
@@ -397,7 +399,7 @@ async function notifications(env,user,url){
     const matches=candidates.filter(event=>eventId?event.id===eventId:event.title===topic.title);
     const event=matches.length===1?matches[0]:null;
     if(event){
-      const manages=ownerAccess||(user.role==='supervisor'&&Number(event.supervisor_id)===Number(user.id));
+      const manages=ownerAccess||(user.role==='supervisor'&&Boolean(event.assigned_supervisor));
       const confirmed=event.assignment_status==='confirmed';
       const open=event.status==='open'&&new Date(event.starts_at).getTime()>Date.now();
       const allowed=topic.view==='roster'?manages:topic.view==='chat'?(manages||confirmed):(manages||confirmed||open);
@@ -567,12 +569,12 @@ async function pushSupervisors(env,title,body,url='/'){
   return defer(pushMany(env,supervisors.results.map(u=>u.id),title,body,url));
 }
 async function notifyEventLeadership(env,eventId,subject,body,pushBody,url='/'){
-  const [event,owner]=await Promise.all([
-    env.DB.prepare("SELECT u.id,u.email,u.name FROM events e JOIN users u ON u.id=e.supervisor_id WHERE e.id=? AND u.status='active'").bind(eventId).first(),
+  const [supervisors,owner]=await Promise.all([
+    eventSupervisors(env,eventId),
     env.DB.prepare("SELECT id,email,name FROM users WHERE role='supervisor' AND status='active' ORDER BY id LIMIT 1").first()
   ]);
   const recipients=new Map();
-  for(const person of [event,owner])if(person?.id)recipients.set(Number(person.id),person);
+  for(const person of [...supervisors,owner])if(person?.id)recipients.set(Number(person.id),person);
   for(const person of recipients.values()){
     await email(env,person.id,subject,body,person.email,person.name);
     await push(env,person.id,subject,pushBody,url,eventId);
@@ -602,12 +604,12 @@ async function allowChatPush(env,eventId,userId){
 }
 
 async function pushEventChatAudience(env,eventId,title,body,url='/',excludeUserId=null){
-  const [crew,event]=await Promise.all([
+  const [crew,supervisors]=await Promise.all([
     env.DB.prepare("SELECT DISTINCT a.user_id FROM shift_assignments a JOIN users u ON u.id=a.user_id WHERE a.event_id=? AND a.status='confirmed' AND u.status='active'").bind(eventId).all(),
-    env.DB.prepare("SELECT u.id supervisor_id FROM events e JOIN users u ON u.id=e.supervisor_id WHERE e.id=? AND u.status='active'").bind(eventId).first()
+    eventSupervisors(env,eventId)
   ]);
   const recipients=new Set(crew.results.map(user=>Number(user.user_id)));
-  if(event?.supervisor_id)recipients.add(Number(event.supervisor_id));
+  for(const supervisor of supervisors)recipients.add(Number(supervisor.id));
   if(excludeUserId)recipients.delete(Number(excludeUserId));
   const online=await openChatUsers(env,eventId,[...recipients]),deliver=[];
   for(const userId of recipients)if(!online.has(userId)&&await allowChatPush(env,eventId,userId))deliver.push(userId);
@@ -803,7 +805,7 @@ async function promoteSupervisor(request,env,actor,id){
   await env.DB.prepare("UPDATE users SET role='supervisor' WHERE id=?").bind(id).run();
   await email(env,id,'You are now a TroopCloud supervisor','Your account has been granted Supervisor Level access. You can now manage events, rosters, staffing requests and staff workflows in TroopCloud. This access change was made by an authorised account owner.',staff.email);await push(env,id,'Supervisor Level access granted','You can now manage events and staff in TroopCloud.','/');await audit(env,actor,'supervisor.promoted','user',id,staff.email);return respond({ok:true});
 }
-async function demoteSupervisor(env,actor,id){if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required.'},403);const owner=await env.DB.prepare("SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1").first();if(!owner||Number(owner.id)===Number(id))return respond({error:'The Owner account cannot be demoted.'},400);const supervisor=await env.DB.prepare("SELECT id,email FROM users WHERE id=? AND role='supervisor'").bind(id).first();if(!supervisor)return respond({error:'Supervisor account not found.'},404);await revokeUserEventChats(env,id,'Supervisor access removed');await env.DB.batch([env.DB.prepare("UPDATE events SET supervisor_id=? WHERE supervisor_id=? AND status IN ('open','closed') AND datetime(starts_at)>datetime('now')").bind(owner.id,id),env.DB.prepare("UPDATE users SET role='staff',tier=? WHERE id=?").bind(MAX_STAFF_TIER,id),env.DB.prepare("DELETE FROM owner_access WHERE user_id=?").bind(id),env.DB.prepare("DELETE FROM finance_document_access WHERE user_id=?").bind(id)]);await email(env,id,'Your TroopCloud access changed','Your Supervisor Level access has been removed by an authorised account owner. Your account is now a Tier 4 staff account (Box Office Lead), so you can view and request roles that match your tier but cannot manage events or staff.',supervisor.email);await audit(env,actor,'supervisor.demoted','user',id,supervisor.email);return respond({ok:true})}
+async function demoteSupervisor(env,actor,id){if(!await hasOwnerAccess(env,actor))return respond({error:'Owner or Co-owner access is required.'},403);const owner=await env.DB.prepare("SELECT id FROM users WHERE role='supervisor' ORDER BY id LIMIT 1").first();if(!owner||Number(owner.id)===Number(id))return respond({error:'The Owner account cannot be demoted.'},400);const supervisor=await env.DB.prepare("SELECT id,email FROM users WHERE id=? AND role='supervisor'").bind(id).first();if(!supervisor)return respond({error:'Supervisor account not found.'},404);const additional=await eventSupervisorTableReady(env);await revokeUserEventChats(env,id,'Supervisor access removed');await env.DB.batch([...(additional?[env.DB.prepare('DELETE FROM event_supervisors WHERE user_id=?').bind(id)]:[]),env.DB.prepare("UPDATE events SET supervisor_id=? WHERE supervisor_id=? AND status IN ('open','closed') AND datetime(starts_at)>datetime('now')").bind(owner.id,id),env.DB.prepare("UPDATE users SET role='staff',tier=? WHERE id=?").bind(MAX_STAFF_TIER,id),env.DB.prepare("DELETE FROM owner_access WHERE user_id=?").bind(id),env.DB.prepare("DELETE FROM finance_document_access WHERE user_id=?").bind(id)]);await email(env,id,'Your TroopCloud access changed','Your Supervisor Level access has been removed by an authorised account owner. Your account is now a Tier 4 staff account (Box Office Lead), so you can view and request roles that match your tier but cannot manage events or staff.',supervisor.email);await audit(env,actor,'supervisor.demoted','user',id,supervisor.email);return respond({ok:true})}
 async function createCoOwnerCode(request,env,actor){if(!await isOwner(env,actor))return respond({error:'Only the Owner can create a Co-owner access code.'},403);const body=await request.json(),candidateId=Number(body.supervisorId),candidate=await env.DB.prepare("SELECT id,email FROM users WHERE id=? AND role='supervisor' AND status='active'").bind(candidateId).first();if(!candidate||candidateId===actor.id)return respond({error:'Choose another active supervisor.'},400);const code=String(crypto.getRandomValues(new Uint32Array(1))[0]%100000).padStart(5,'0'),hash=await tokenHash(code),expires=new Date(Date.now()+10*60*1000).toISOString();await env.DB.prepare("DELETE FROM owner_access_codes WHERE candidate_user_id=? OR datetime(expires_at) < datetime('now')").bind(candidateId).run();await env.DB.prepare("INSERT INTO owner_access_codes (candidate_user_id,code_hash,created_by,expires_at) VALUES (?,?,?,?)").bind(candidateId,hash,actor.id,expires).run();await audit(env,actor,'co_owner.code_created','user',candidateId,'10 minute code created');return respond({code,expiresAt:expires})}
 async function claimCoOwnerCode(request,env,user){if(await tooMany(env,request,'coowner-claim',5,600,String(user.id)))return tooManyResponse();const body=await request.json(),code=String(body.code||'').replace(/\D/g,'');if(!/^\d{5}$/.test(code))return respond({error:'Enter the 5-digit access code.'},400);const record=await env.DB.prepare("SELECT * FROM owner_access_codes WHERE candidate_user_id=? AND code_hash=? AND used_at IS NULL AND datetime(expires_at) > datetime('now') ORDER BY id DESC LIMIT 1").bind(user.id,await tokenHash(code)).first();if(!record)return respond({error:'This access code is invalid or has expired.'},400);await env.DB.batch([env.DB.prepare("UPDATE owner_access_codes SET used_at=CURRENT_TIMESTAMP WHERE id=?").bind(record.id),env.DB.prepare("INSERT INTO owner_access (user_id,role,granted_by) VALUES (?,'co_owner',?) ON CONFLICT(user_id) DO UPDATE SET role='co_owner',granted_by=excluded.granted_by,granted_at=CURRENT_TIMESTAMP").bind(user.id,record.created_by)]);await audit(env,user,'co_owner.access_claimed','user',user.id,'');return respond({ok:true})}
 function recoveryCode(){const chars='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';const values=crypto.getRandomValues(new Uint8Array(12));return [...values].map(v=>chars[v%chars.length]).join('')}
@@ -812,6 +814,7 @@ async function recoverCoOwnerAccess(request,env,user){if(await tooMany(env,reque
 async function availability(env,user){const rows=await env.DB.prepare("SELECT day_of_week,available,note FROM staff_availability WHERE user_id=? ORDER BY day_of_week").bind(user.id).all();return respond({availability:rows.results})}
 async function saveAvailability(request,env,user){const body=await request.json(),days=Array.isArray(body.days)?body.days:[];if(days.some(d=>!Number.isInteger(Number(d.day))||Number(d.day)<0||Number(d.day)>6))return respond({error:'Availability contains an invalid day.'},400);await env.DB.batch(days.map(d=>env.DB.prepare("INSERT INTO staff_availability (user_id,day_of_week,available,note,updated_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(user_id,day_of_week) DO UPDATE SET available=excluded.available,note=excluded.note,updated_at=CURRENT_TIMESTAMP").bind(user.id,Number(d.day),d.available?1:0,String(d.note||'').slice(0,200))));await audit(env,user,'availability.updated','user',user.id,'Weekly availability updated');return respond({ok:true})}
 async function calendar(env,user,today=false){
+  const supervisorIds=eventSupervisorIds('e',user.role==='supervisor'&&await eventSupervisorTableReady(env));
   const eventEnd=eventEndSql('e',await eventsHaveEndsAt(env));
   const staffEvents=today
     ? "a.status='confirmed' AND (e.status IN ('open','closed') OR (e.status='completed' AND t.checked_in_at IS NOT NULL AND t.checked_out_at IS NULL))"
@@ -824,15 +827,14 @@ async function calendar(env,user,today=false){
     FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id
     LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id
     ${today?"LEFT JOIN users s ON s.id=e.supervisor_id AND s.status='active'":''}
-    WHERE a.user_id=? AND ${staffEvents}
+    WHERE a.user_id=?1 AND ${staffEvents} AND NOT (?2='supervisor' AND COALESCE(?1 IN (${supervisorIds}),0))
     UNION ALL
-    SELECT e.id,e.title,e.venue,e.city,e.map_location,e.call_time,e.starts_at,${eventEnd} ends_at,e.status,'confirmed','Event supervisor',
+    SELECT e.id,e.title,e.venue,e.city,e.map_location,e.call_time,e.starts_at,${eventEnd} ends_at,e.status,'confirmed',CASE WHEN e.supervisor_id=?1 THEN 'Lead supervisor' ELSE 'Additional supervisor' END,
       NULL,NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),
       (SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed'),
-      (COALESCE(e.image_key,'')<>'' AND (?='supervisor' OR (e.status='open' AND datetime(e.starts_at)>datetime('now'))))${today?',NULL,NULL,NULL,NULL,NULL':''}
-    FROM events e WHERE e.supervisor_id=? AND e.status NOT IN ('cancelled','completed') AND NOT EXISTS
-      (SELECT 1 FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? AND a.status IN ('requested','confirmed'))
-    ORDER BY starts_at`).bind(user.id,user.role,user.id,user.id).all();
+      (COALESCE(e.image_key,'')<>'')${today?',NULL,NULL,NULL,NULL,NULL':''}
+    FROM events e WHERE ?2='supervisor' AND ?1 IN (${supervisorIds}) AND e.status NOT IN ('cancelled','completed')
+    ORDER BY starts_at`).bind(user.id,user.role).all();
   const shifts=today?rows.results.map(({checkin_lat,checkin_lng,checkin_radius_m,...shift})=>({
     ...shift,checkin_required:hasCheckinLocation({checkin_lat,checkin_lng,checkin_radius_m})
   })):rows.results;
@@ -989,30 +991,32 @@ async function me(request,env) { const token=cookie(request,'tc_session'); if(!t
 
 async function events(env,user) {
   
+  const supervisorIds=eventSupervisorIds('e',user.role==='supervisor'&&await eventSupervisorTableReady(env));
   // Staff only browse shifts which can still be requested. Confirmed work remains in My shifts.
-  const result=await env.DB.prepare("SELECT e.id,e.title,e.venue,e.starts_at,e.status,e.city,e.map_location,e.call_time,e.event_notes,e.image_key,e.supervisor_id,CASE WHEN EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>COALESCE(e.supervisor_id,0)) AND NOT EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>COALESCE(e.supervisor_id,0) AND NOT EXISTS(SELECT 1 FROM supervisor_ratings sr WHERE sr.event_id=e.id AND sr.staff_user_id=c.user_id)) THEN 1 ELSE 0 END assessment_complete,r.id role_id,r.title role_title,r.tier,r.capacity,(SELECT COUNT(*) FROM shift_assignments a WHERE a.role_id=r.id AND a.status='confirmed') assigned,(SELECT status FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? LIMIT 1) my_status,(SELECT cancel_reason FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? LIMIT 1) my_cancel_reason FROM events e JOIN event_roles r ON r.event_id=e.id WHERE (?='supervisor' OR ((e.status='open' AND datetime(e.starts_at)>datetime('now')) OR (e.status IN ('open','closed') AND datetime(e.starts_at)>=datetime('now','-48 hours') AND EXISTS (SELECT 1 FROM shift_assignments confirmed_assignment WHERE confirmed_assignment.event_id=e.id AND confirmed_assignment.user_id=? AND confirmed_assignment.status='confirmed')))) ORDER BY e.starts_at,r.tier DESC").bind(user.id,user.id,user.role,user.id).all();
+  const result=await env.DB.prepare("SELECT e.id,e.title,e.venue,e.starts_at,e.status,e.city,e.map_location,e.call_time,e.event_notes,e.image_key,e.supervisor_id,(?1 IN ("+supervisorIds+")) assigned_supervisor,CASE WHEN EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>COALESCE(e.supervisor_id,0)) AND NOT EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>COALESCE(e.supervisor_id,0) AND NOT EXISTS(SELECT 1 FROM supervisor_ratings sr WHERE sr.event_id=e.id AND sr.staff_user_id=c.user_id)) THEN 1 ELSE 0 END assessment_complete,r.id role_id,r.title role_title,r.tier,r.capacity,(SELECT COUNT(*) FROM shift_assignments a WHERE a.role_id=r.id AND a.status='confirmed') assigned,(SELECT status FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=?1 LIMIT 1) my_status,(SELECT cancel_reason FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? LIMIT 1) my_cancel_reason FROM events e JOIN event_roles r ON r.event_id=e.id WHERE (?='supervisor' OR ((e.status='open' AND datetime(e.starts_at)>datetime('now')) OR (e.status IN ('open','closed') AND datetime(e.starts_at)>=datetime('now','-48 hours') AND EXISTS (SELECT 1 FROM shift_assignments confirmed_assignment WHERE confirmed_assignment.event_id=e.id AND confirmed_assignment.user_id=? AND confirmed_assignment.status='confirmed')))) ORDER BY e.starts_at,r.tier DESC").bind(user.id,user.id,user.role,user.id).all();
   const ownerAccess=user.role==='supervisor'&&await hasOwnerAccess(env,user),grouped=new Map();
   for(const row of result.results){
-    const managesEvent=ownerAccess||(user.role==='supervisor'&&Number(row.supervisor_id)===Number(user.id));
-    const privateBrief=ownerAccess||Number(row.supervisor_id)===Number(user.id)||row.my_status==='confirmed';
+    const managesEvent=ownerAccess||(user.role==='supervisor'&&Boolean(row.assigned_supervisor));
+    const privateBrief=managesEvent||row.my_status==='confirmed';
     const canViewImage=managesEvent||row.my_status==='confirmed'||(row.status==='open'&&Date.parse(row.starts_at)>Date.now());
-    if(!grouped.has(row.id))grouped.set(row.id,{id:row.id,title:row.title,venue:row.venue,startsAt:row.starts_at,status:row.status,city:row.city,mapLocation:row.map_location,callTime:privateBrief?row.call_time:null,notes:privateBrief?row.event_notes:'',hasImage:canViewImage&&Boolean(row.image_key),supervisorId:row.supervisor_id,assessmentComplete:managesEvent&&Boolean(row.assessment_complete),myStatus:row.my_status,canRejoin:row.my_status==='cancelled'&&!/^(Removed by supervisor|Account deactivated)/.test(String(row.my_cancel_reason||'')),roles:[]});
+    if(!grouped.has(row.id))grouped.set(row.id,{id:row.id,title:row.title,venue:row.venue,startsAt:row.starts_at,status:row.status,city:row.city,mapLocation:row.map_location,callTime:privateBrief?row.call_time:null,notes:privateBrief?row.event_notes:'',hasImage:canViewImage&&Boolean(row.image_key),supervisorId:row.supervisor_id,isAssignedSupervisor:user.role==='supervisor'&&Boolean(row.assigned_supervisor),assessmentComplete:managesEvent&&Boolean(row.assessment_complete),myStatus:row.my_status,canRejoin:row.my_status==='cancelled'&&!/^(Removed by supervisor|Account deactivated)/.test(String(row.my_cancel_reason||'')),roles:[]});
     grouped.get(row.id).roles.push({id:row.role_id,title:row.role_title,tier:row.tier,capacity:row.capacity,assigned:row.assigned});
   }
   return respond({events:[...grouped.values()]});
 }
 async function shifts(env,user) {
   
+  const supervisorIds=eventSupervisorIds('e',user.role==='supervisor'&&await eventSupervisorTableReady(env));
   const result=await env.DB.prepare(`SELECT e.id event_id,e.title,e.venue,e.starts_at,e.call_time,e.status,CASE WHEN a.status='requested' AND w.assignment_id IS NOT NULL THEN 'standby' ELSE a.status END assignment_status,a.cancel_reason,r.title role_title,r.tier,t.status attendance_status,t.checked_in_at,t.checked_out_at,0 is_supervisor,NULL crew_checked_in,NULL crew_confirmed,e.supervisor_id,
       (SELECT COUNT(*) FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id) crew_peer_total,
       (COALESCE(e.image_key,'')<>'' AND (a.status='confirmed' OR (e.status='open' AND datetime(e.starts_at)>datetime('now')))) hasImage,
       CASE WHEN EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id) AND NOT EXISTS(SELECT 1 FROM shift_assignments c WHERE c.event_id=e.id AND c.status='confirmed' AND c.user_id<>a.user_id AND NOT EXISTS(SELECT 1 FROM peer_feedback p WHERE p.event_id=e.id AND p.from_user_id=a.user_id AND p.to_user_id=c.user_id)) THEN 1 ELSE 0 END crew_rating_complete,
       CASE WHEN EXISTS(SELECT 1 FROM supervisor_feedback sf WHERE sf.event_id=e.id AND sf.from_user_id=a.user_id) THEN 1 ELSE 0 END supervisor_rating_complete
-    FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.user_id=?
+    FROM shift_assignments a JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.user_id=?1 AND NOT (?2='supervisor' AND COALESCE(?1 IN (${supervisorIds}),0))
     UNION ALL
-    SELECT e.id,e.title,e.venue,e.starts_at,e.call_time,e.status,'confirmed',NULL,'Event supervisor',NULL,NULL,NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),(SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed'),e.supervisor_id,0,(COALESCE(e.image_key,'')<>'' AND (?='supervisor' OR (e.status='open' AND datetime(e.starts_at)>datetime('now')))),0,0
-    FROM events e WHERE e.supervisor_id=? AND NOT EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=e.id AND a.user_id=? AND a.status IN ('requested','confirmed'))
-    ORDER BY starts_at`).bind(user.id,user.role,user.id,user.id).all();
+    SELECT e.id,e.title,e.venue,e.starts_at,e.call_time,e.status,'confirmed',NULL,CASE WHEN e.supervisor_id=?1 THEN 'Lead supervisor' ELSE 'Additional supervisor' END,NULL,NULL,NULL,NULL,1,(SELECT COUNT(*) FROM attendance t WHERE t.event_id=e.id AND t.status IN ('checked_in','late')),(SELECT COUNT(*) FROM shift_assignments a WHERE a.event_id=e.id AND a.status='confirmed'),e.supervisor_id,0,(COALESCE(e.image_key,'')<>''),0,0
+    FROM events e WHERE ?2='supervisor' AND ?1 IN (${supervisorIds})
+    ORDER BY starts_at`).bind(user.id,user.role).all();
   const shifts=result.results.map(({call_time,...shift})=>({
     ...shift,
     lateCancelFrom:shift.assignment_status==='confirmed'&&user.role==='staff'&&!shift.is_supervisor?
@@ -1124,24 +1128,39 @@ async function cancel(request,env,user,eventId) {
   return respond({ok:true,lateCancel});
 }
 async function member(env,eventId,userId){return env.DB.prepare("SELECT 1 FROM shift_assignments WHERE event_id=? AND user_id=? AND status='confirmed'").bind(eventId,userId).first();}
+// Keep lead-only behavior until D1 maintenance creates the additional supervisor table.
+const supervisorSchemaReady = new WeakSet();
+async function eventSupervisorTableReady(env){
+  if(supervisorSchemaReady.has(env.DB))return true;
+  const table=await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_supervisors'").first();
+  if(table)supervisorSchemaReady.add(env.DB);
+  return Boolean(table);
+}
+function eventSupervisorIds(event,additional){
+  return `SELECT ${event}.supervisor_id${additional?` UNION ALL SELECT es.user_id FROM event_supervisors es WHERE es.event_id=${event}.id`:''}`;
+}
+async function eventSupervisors(env,eventId){
+  const ids=eventSupervisorIds('e',await eventSupervisorTableReady(env));
+  const {results}=await env.DB.prepare(`SELECT u.id,u.name,u.surname,u.email FROM events e JOIN users u ON u.id IN (${ids})
+    WHERE e.id=? AND u.role='supervisor' AND u.status='active' ORDER BY u.name,u.surname,u.id`).bind(eventId).all();
+  return results;
+}
+async function isAssignedEventSupervisor(env,user,eventId){
+  const ids=eventSupervisorIds('e',await eventSupervisorTableReady(env));
+  return Boolean(await env.DB.prepare(`SELECT 1 FROM events e WHERE e.id=? AND ? IN (${ids})`).bind(eventId,user.id).first());
+}
 async function canManageEvent(env,user,eventId){
-  if(user.role!=='supervisor')return false;
-  if(await hasOwnerAccess(env,user))return true;
-  const event=await env.DB.prepare('SELECT supervisor_id FROM events WHERE id=?').bind(eventId).first();
-  return Number(event?.supervisor_id)===Number(user.id);
+  return user.role==='supervisor'&&(await hasOwnerAccess(env,user)||await isAssignedEventSupervisor(env,user,eventId));
 }
 async function canManageAssignment(env,user,assignmentId){
   if(user.role!=='supervisor')return false;
   if(await hasOwnerAccess(env,user))return true;
-  const assignment=await env.DB.prepare('SELECT e.supervisor_id FROM shift_assignments a JOIN events e ON e.id=a.event_id WHERE a.id=?').bind(assignmentId).first();
-  return Number(assignment?.supervisor_id)===Number(user.id);
+  const ids=eventSupervisorIds('e',await eventSupervisorTableReady(env));
+  return Boolean(await env.DB.prepare(`SELECT 1 FROM shift_assignments a JOIN events e ON e.id=a.event_id WHERE a.id=? AND ? IN (${ids})`).bind(assignmentId,user.id).first());
 }
 async function chatMember(env,eventId,user){return Boolean(await member(env,eventId,user.id))||await canManageEvent(env,user,eventId)}
 async function canModerateEventChat(env,user,eventId){
-  if(user.role!=='supervisor')return false;
-  if(await isOwner(env,user))return true;
-  const event=await env.DB.prepare('SELECT supervisor_id FROM events WHERE id=?').bind(eventId).first();
-  return Number(event?.supervisor_id)===Number(user.id);
+  return user.role==='supervisor'&&(await isOwner(env,user)||await isAssignedEventSupervisor(env,user,eventId));
 }
 async function isChatMuted(env,eventId,userId){
   const row=await env.DB.prepare("SELECT 1 FROM event_chat_presence WHERE event_id=? AND user_id=? AND status='muted'").bind(eventId,userId).first();
@@ -1155,7 +1174,7 @@ async function eventChatReadOnly(env,eventId){
 }
 async function reactionsForMessage(env,messageId,viewerId){const rows=await env.DB.prepare("SELECT emoji,COUNT(*) total,MAX(CASE WHEN user_id=? THEN 1 ELSE 0 END) mine FROM event_message_reactions WHERE message_id=? GROUP BY emoji ORDER BY total DESC,emoji").bind(viewerId,messageId).all();return rows.results}
 // Only the latest 150 messages are returned (oldest first) so opening or polling a busy chat stays fast.
-async function expireChatBreaks(env){try{const due=await env.DB.prepare("SELECT p.event_id,p.user_id,u.name,e.title,e.supervisor_id FROM event_chat_presence p JOIN events e ON e.id=p.event_id JOIN users u ON u.id=p.user_id WHERE p.status='break' AND p.break_until IS NOT NULL AND datetime(p.break_until)<=datetime('now') AND e.status IN ('open','closed')").all();for(const row of due.results||[]){const updated=await env.DB.prepare("UPDATE event_chat_presence SET status='available',break_until=NULL,updated_at=CURRENT_TIMESTAMP WHERE event_id=? AND user_id=? AND status='break' AND break_until IS NOT NULL AND datetime(break_until)<=datetime('now')").bind(row.event_id,row.user_id).run();if(!Number(updated.meta?.changes))continue;await publishChat(env,row.event_id,{type:'presence',presence:{user_id:row.user_id,name:row.name,status:'available',break_until:null}});const alert=await env.DB.prepare("INSERT OR IGNORE INTO event_reminders (event_id,user_id,kind) VALUES (?,?,'break_overdue')").bind(row.event_id,row.user_id).run();if(Number(alert.meta?.changes)&&row.supervisor_id&&Number(row.supervisor_id)!==Number(row.user_id))await push(env,row.supervisor_id,'Break exceeded: '+row.title,row.name+' has not returned after their scheduled break. Their crew status is now available; please check in with them.','/',row.event_id)}}catch(error){console.error('Chat break expiry failed',String(error))}}
+async function expireChatBreaks(env){try{const due=await env.DB.prepare("SELECT p.event_id,p.user_id,u.name,e.title FROM event_chat_presence p JOIN events e ON e.id=p.event_id JOIN users u ON u.id=p.user_id WHERE p.status='break' AND p.break_until IS NOT NULL AND datetime(p.break_until)<=datetime('now') AND e.status IN ('open','closed')").all();for(const row of due.results||[]){const updated=await env.DB.prepare("UPDATE event_chat_presence SET status='available',break_until=NULL,updated_at=CURRENT_TIMESTAMP WHERE event_id=? AND user_id=? AND status='break' AND break_until IS NOT NULL AND datetime(break_until)<=datetime('now')").bind(row.event_id,row.user_id).run();if(!Number(updated.meta?.changes))continue;await publishChat(env,row.event_id,{type:'presence',presence:{user_id:row.user_id,name:row.name,status:'available',break_until:null}});const alert=await env.DB.prepare("INSERT OR IGNORE INTO event_reminders (event_id,user_id,kind) VALUES (?,?,'break_overdue')").bind(row.event_id,row.user_id).run();if(Number(alert.meta?.changes))for(const supervisor of await eventSupervisors(env,row.event_id))if(Number(supervisor.id)!==Number(row.user_id))await push(env,supervisor.id,'Break exceeded: '+row.title,row.name+' has not returned after their scheduled break. Their crew status is now available; please check in with them.','/',row.event_id)}}catch(error){console.error('Chat break expiry failed',String(error))}}
 async function messages(env,user,eventId,url=null){
   
   await expireChatBreaks(env);
@@ -1163,8 +1182,9 @@ async function messages(env,user,eventId,url=null){
   const before=Number(url?.searchParams?.get('before')),older=Number.isInteger(before)&&before>0,where='m.event_id=?'+(older?' AND m.id<?':''),params=older?[eventId,before]:[eventId];
   const result=await env.DB.prepare("SELECT * FROM (SELECT m.id,m.body,m.created_at,m.image_key,u.id user_id,u.name,u.surname FROM event_messages m JOIN users u ON u.id=m.user_id WHERE "+where+" ORDER BY m.id DESC LIMIT 150) ORDER BY id").bind(...params).all();
   const messageIds=(result.results||[]).map(row=>row.id);
+  const supervisorIds=eventSupervisorIds('e',await eventSupervisorTableReady(env));
   const [presence,reactionRows,canModerate,muted,readOnly]=await Promise.all([
-    env.DB.prepare("SELECT u.id user_id,u.name,u.surname,COALESCE(p.status,'available') status,p.break_until FROM users u LEFT JOIN event_chat_presence p ON p.event_id=? AND p.user_id=u.id WHERE u.id IN (SELECT user_id FROM shift_assignments WHERE event_id=? AND status='confirmed' UNION SELECT supervisor_id FROM events WHERE id=? AND supervisor_id IS NOT NULL) ORDER BY u.name").bind(eventId,eventId,eventId).all(),
+    env.DB.prepare("SELECT u.id user_id,u.name,u.surname,COALESCE(p.status,'available') status,p.break_until FROM users u LEFT JOIN event_chat_presence p ON p.event_id=? AND p.user_id=u.id WHERE u.id IN (SELECT user_id FROM shift_assignments WHERE event_id=? AND status='confirmed' UNION SELECT u.id FROM events e WHERE e.id=? AND u.role='supervisor' AND u.status='active' AND u.id IN ("+supervisorIds+")) ORDER BY u.name").bind(eventId,eventId,eventId).all(),
     messageIds.length?env.DB.prepare("SELECT r.message_id,r.emoji,COUNT(*) total,MAX(CASE WHEN r.user_id=? THEN 1 ELSE 0 END) mine FROM event_message_reactions r WHERE r.message_id IN ("+messageIds.map(()=>'?').join(",")+") GROUP BY r.message_id,r.emoji ORDER BY r.message_id,r.emoji").bind(user.id,...messageIds).all():Promise.resolve({results:[]}),
     canModerateEventChat(env,user,eventId),
     isChatMuted(env,eventId,user.id),
@@ -1180,7 +1200,7 @@ function background(ctx,promise){if(ctx?.waitUntil)ctx.waitUntil(promise);else p
 async function message(request,env,user,eventId,ctx){if(!await chatMember(env,eventId,user))return respond({error:'Join this event to post.'},403);if(await isChatMuted(env,eventId,user.id))return respond({error:'You are muted in this event chat.'},403);if(await eventChatReadOnly(env,eventId))return respond({error:'This chat is read-only 24 hours after the event.'},403);if(await tooMany(env,request,'chat-message',20,60,String(user.id)))return respond({error:'You have sent too many chat messages. Please wait a minute and try again.'},429,{'Retry-After':'60'});const body=await request.json(), text=String(body.body||'').trim();if(!text)return respond({error:'Write a message first.'},400);const created=await env.DB.prepare("INSERT INTO event_messages (event_id,user_id,body) VALUES (?,?,?)").bind(eventId,user.id,text.slice(0,1000)).run();const payload={type:'message',message:{id:created.meta.last_row_id,body:text.slice(0,1000),created_at:new Date().toISOString(),user_id:user.id,name:user.name,surname:user.surname,hasImage:false}};await publishChat(env,eventId,payload);background(ctx,(async()=>{const event=await env.DB.prepare('SELECT title FROM events WHERE id=?').bind(eventId).first();await pushEventChatAudience(env,eventId,'New crew message: '+(event?.title||'TroopCloud'),user.name+': '+text.slice(0,110),'/',user.id)})());return respond({ok:true,message:payload.message});}
 async function messagePhoto(request,env,user,eventId,ctx){if(!env.DOCUMENTS)return respond({error:'Photo storage is not connected yet.'},503);if(!await chatMember(env,eventId,user))return respond({error:'Join this event to share event-day photos.'},403);if(await isChatMuted(env,eventId,user.id))return respond({error:'You are muted in this event chat.'},403);if(await eventChatReadOnly(env,eventId))return respond({error:'This chat is read-only 24 hours after the event.'},403);if(await tooMany(env,request,'chat-photo',6,600,String(user.id)))return respond({error:'You have shared too many photos. Please wait ten minutes and try again.'},429,{'Retry-After':'600'});const form=await request.formData(),file=form.get('photo'),caption=String(form.get('caption')||'').trim();if(!(file instanceof File)||!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>5*1024*1024)return respond({error:'Use a JPG, PNG or WebP photo up to 5 MB.'},400);const event=await env.DB.prepare("SELECT title,starts_at,status FROM events WHERE id=?").bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);if(!['open','closed'].includes(event.status)||eventDayKey(event.starts_at)!==eventDayKey(new Date().toISOString()))return respond({error:'Event-day photos can only be shared on the event date.'},403);const key='event-chat/'+eventId+'/'+crypto.randomUUID();await env.DOCUMENTS.put(key,file.stream(),{httpMetadata:{contentType:file.type}});const created=await env.DB.prepare('INSERT INTO event_messages (event_id,user_id,body,image_key,image_content_type) VALUES (?,?,?,?,?)').bind(eventId,user.id,caption.slice(0,1000),key,file.type).run();const payload={type:'message',message:{id:created.meta.last_row_id,body:caption.slice(0,1000),created_at:new Date().toISOString(),user_id:user.id,name:user.name,surname:user.surname,hasImage:true}};await publishChat(env,eventId,payload);background(ctx,pushEventChatAudience(env,eventId,'New event-day photo: '+event.title,user.name+' shared a photo in the event group.','/',user.id));return respond({ok:true,message:payload.message})}
 async function messagePhotoFile(env,user,eventId,messageId){if(!env.DOCUMENTS||!await chatMember(env,eventId,user))return respond({error:'Photo unavailable.'},403);const message=await env.DB.prepare('SELECT image_key,image_content_type FROM event_messages WHERE id=? AND event_id=?').bind(messageId,eventId).first();if(!message?.image_key)return respond({error:'Photo unavailable.'},404);const object=await env.DOCUMENTS.get(message.image_key);if(!object)return respond({error:'Photo unavailable.'},404);return new Response(object.body,{headers:{'Content-Type':message.image_content_type||'image/jpeg','Cache-Control':'private, max-age=3600','X-Content-Type-Options':'nosniff'}})}
-async function chatMemberPhoto(env,user,eventId,userId){if(!await chatMember(env,eventId,user))return respond({error:'Photo unavailable.'},403);const allowed=await env.DB.prepare("SELECT 1 FROM shift_assignments WHERE event_id=? AND user_id=? AND status='confirmed' UNION SELECT 1 FROM events WHERE id=? AND supervisor_id=?").bind(eventId,userId,eventId,userId).first();if(!allowed)return respond({error:'Photo unavailable.'},404);return profilePhoto(env,user,userId)}
+async function chatMemberPhoto(env,user,eventId,userId){if(!await chatMember(env,eventId,user))return respond({error:'Photo unavailable.'},403);const allowed=await member(env,eventId,userId)||(await eventSupervisors(env,eventId)).some(person=>Number(person.id)===Number(userId));if(!allowed)return respond({error:'Photo unavailable.'},404);return profilePhoto(env,user,userId)}
 async function reactToMessage(request,env,user,eventId,messageId){if(!await chatMember(env,eventId,user))return respond({error:'Join this event to react.'},403);if(await isChatMuted(env,eventId,user.id))return respond({error:'You are muted in this event chat.'},403);if(await eventChatReadOnly(env,eventId))return respond({error:'This chat is read-only 24 hours after the event.'},403);if(await tooMany(env,request,'chat-reaction',60,60,String(user.id)))return respond({error:'You have sent too many reactions. Please wait a minute and try again.'},429,{'Retry-After':'60'});const emoji=String((await request.json().catch(()=>({}))).emoji||''),allowed=['👍','❤️','😂','😮','😢','🙏'];if(!allowed.includes(emoji))return respond({error:'Choose a valid reaction.'},400);const message=await env.DB.prepare('SELECT id FROM event_messages WHERE id=? AND event_id=?').bind(messageId,eventId).first();if(!message)return respond({error:'Message not found.'},404);const existing=await env.DB.prepare('SELECT 1 FROM event_message_reactions WHERE message_id=? AND user_id=? AND emoji=?').bind(messageId,user.id,emoji).first();if(existing)await env.DB.prepare('DELETE FROM event_message_reactions WHERE message_id=? AND user_id=? AND emoji=?').bind(messageId,user.id,emoji).run();else{await env.DB.prepare('DELETE FROM event_message_reactions WHERE message_id=? AND user_id=?').bind(messageId,user.id).run();await env.DB.prepare('INSERT INTO event_message_reactions (message_id,user_id,emoji) VALUES (?,?,?)').bind(messageId,user.id,emoji).run()}const reactions=await reactionsForMessage(env,messageId,user.id);await publishChat(env,eventId,{type:'reaction',messageId,reactions});return respond({ok:true,messageId,reactions})}
 async function revokeEventChat(env,eventId,userId,reason='Access revoked'){
   if(!env.EVENT_CHAT||!Number(eventId)||!Number(userId))return;
@@ -1191,7 +1211,8 @@ async function revokeEventChat(env,eventId,userId,reason='Access revoked'){
 }
 async function revokeUserEventChats(env,userId,reason='Access revoked'){
   if(!env.EVENT_CHAT||!Number(userId))return;
-  const rows=await env.DB.prepare("SELECT id event_id FROM events WHERE supervisor_id=? UNION SELECT DISTINCT event_id FROM shift_assignments WHERE user_id=?").bind(userId,userId).all();
+  const ids=eventSupervisorIds('e',await eventSupervisorTableReady(env));
+  const rows=await env.DB.prepare(`SELECT e.id event_id FROM events e WHERE ?1 IN (${ids}) UNION SELECT event_id FROM shift_assignments WHERE user_id=?1`).bind(userId).all();
   await Promise.all((rows.results||[]).map(row=>revokeEventChat(env,row.event_id,userId,reason)));
 }
 async function deleteChatMessage(env,user,eventId,messageId){
@@ -1222,7 +1243,8 @@ async function muteChatMember(request,env,actor,eventId){
   if(!await canModerateEventChat(env,actor,eventId))return respond({error:'Only this event’s supervisor or the Owner can moderate its chat.'},403);
   const body=await request.json().catch(()=>({})),userId=Number(body.userId),muted=body.muted!==false;
   if(!Number.isInteger(userId)||userId<1||userId===Number(actor.id))return respond({error:'Choose another event chat member.'},400);
-  const member=await env.DB.prepare("SELECT u.id,u.email,u.name,u.surname FROM users u WHERE u.id=? AND u.status='active' AND (EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=? AND a.user_id=u.id AND a.status='confirmed') OR EXISTS (SELECT 1 FROM events e WHERE e.id=? AND e.supervisor_id=u.id))").bind(userId,eventId,eventId).first();
+  const supervisorIds=eventSupervisorIds('e',await eventSupervisorTableReady(env));
+  const member=await env.DB.prepare("SELECT u.id,u.email,u.name,u.surname FROM users u WHERE u.id=? AND u.status='active' AND (EXISTS (SELECT 1 FROM shift_assignments a WHERE a.event_id=? AND a.user_id=u.id AND a.status='confirmed') OR EXISTS (SELECT 1 FROM events e WHERE e.id=? AND u.role='supervisor' AND u.id IN ("+supervisorIds+")))").bind(userId,eventId,eventId).first();
   if(!member)return respond({error:'That person is not an active member of this event chat.'},404);
   const status=muted?'muted':'available';
   await env.DB.prepare("INSERT INTO event_chat_presence (event_id,user_id,status,break_until,updated_at) VALUES (?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(event_id,user_id) DO UPDATE SET status=excluded.status,break_until=NULL,updated_at=CURRENT_TIMESTAMP").bind(eventId,userId,status,null).run();
@@ -1239,10 +1261,10 @@ async function crew(env,user,eventId){const managesEvent=await canManageEvent(en
 async function peer(request,env,user,eventId){const body=await request.json(),event=await env.DB.prepare("SELECT status FROM events WHERE id=?").bind(eventId).first();if(!event||event.status!=='completed')return respond({error:'Peer feedback opens when an event is completed.'},400);if(!await member(env,eventId,user.id)||!await member(env,eventId,body.toUserId))return respond({error:'Feedback is limited to crew who worked this event.'},403);if(Number(body.toUserId)===user.id||!['trooper','needs_support'].includes(body.kind))return respond({error:'Choose a valid co-worker and feedback type.'},400);await env.DB.prepare("INSERT OR REPLACE INTO peer_feedback (event_id,from_user_id,to_user_id,kind) VALUES (?,?,?,?)").bind(eventId,user.id,body.toUserId,body.kind).run();await audit(env,user,'crew.peer_feedback','user',Number(body.toUserId),'Event '+eventId);return respond({ok:true});}
 async function supervisorFeedback(request,env,user,eventId){const body=await request.json(),rating=Number(body.rating),note=String(body.note||'').trim();const event=await env.DB.prepare('SELECT status,supervisor_id FROM events WHERE id=?').bind(eventId).first();if(!event||event.status!=='completed')return respond({error:'Supervisor feedback opens once the event is completed.'},400);if(!event.supervisor_id)return respond({error:'No event supervisor was assigned for this event.'},400);if(Number(event.supervisor_id)===Number(user.id))return respond({error:'You cannot rate yourself as the event supervisor.'},403);const eligible=user.role==='supervisor'||Boolean(await member(env,eventId,user.id));if(!eligible||!Number.isInteger(rating)||rating<1||rating>5)return respond({error:'Choose a rating from 1 to 5.'},400);await env.DB.prepare('INSERT OR REPLACE INTO supervisor_feedback (event_id,from_user_id,supervisor_user_id,rating,note) VALUES (?,?,?,?,?)').bind(eventId,user.id,event.supervisor_id,rating,note.slice(0,1000)).run();await audit(env,user,'supervisor.feedback','user',event.supervisor_id,'Event '+eventId);return respond({ok:true})}
 async function pending(env,user){
-  const owner=await isOwner(env,user);
+  const owner=await isOwner(env,user),supervisorIds=eventSupervisorIds('e',await eventSupervisorTableReady(env));
   const [users,request]=await Promise.all([
     env.DB.prepare("SELECT id,name,surname,mobile,email,created_at FROM users WHERE status='pending' ORDER BY created_at").all(),
-    env.DB.prepare("SELECT 1 FROM shift_assignments a JOIN events e ON e.id=a.event_id WHERE a.status='requested' AND e.status='open' AND (e.supervisor_id=? OR ?=1) LIMIT 1").bind(user.id,Number(owner)).first()
+    env.DB.prepare("SELECT 1 FROM shift_assignments a JOIN events e ON e.id=a.event_id WHERE a.status='requested' AND e.status='open' AND (? IN ("+supervisorIds+") OR ?=1) LIMIT 1").bind(user.id,Number(owner)).first()
   ]);
   return respond({users:users.results,hasShiftRequests:Boolean(request)});
 }
@@ -1298,23 +1320,26 @@ async function auditTrail(env,url){
   const all=rows.results||[],hasMore=all.length>limit,entries=all.slice(0,limit),nextBefore=entries.length?Number(entries[entries.length-1].id):null;
   return respond({entries,hasMore,nextBefore});
 }
-async function roster(env,eventId){
+async function roster(env,user,eventId){
   
   const event=await env.DB.prepare('SELECT e.id,e.title,e.venue,e.city,e.starts_at,e.status,e.supervisor_id,e.checkin_lat,e.checkin_lng,e.checkin_radius_m,s.name supervisor_name,s.surname supervisor_surname FROM events e LEFT JOIN users s ON s.id=e.supervisor_id WHERE e.id=?').bind(eventId).first();
   if(!event)return respond({error:'Event not found.'},404);
   const weekday=eventWeekday(event.starts_at),hasEndsAt=await eventsHaveEndsAt(env),targetEnd=eventEndSql('target_event',hasEndsAt),suggestionEnd=eventEndSql('overlap_event',hasEndsAt);
-  const [crew,suggestions,supervisors]=await Promise.all([
+  const [crew,suggestions,supervisors,team,teamAvailable,ownerAccess]=await Promise.all([
     env.DB.prepare("SELECT a.id,a.status,a.created_at,u.id user_id,u.name,u.surname,u.email,u.mobile,u.tier,r.id role_id,r.title role_title,t.status attendance_status,t.checked_in_at,t.checked_out_at,w.assignment_id standby,(u.status='active' AND EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.user_id=u.id)) has_push FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id LEFT JOIN attendance t ON t.event_id=a.event_id AND t.user_id=a.user_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.event_id=? ORDER BY CASE a.status WHEN 'requested' THEN 0 WHEN 'confirmed' THEN 1 ELSE 2 END,r.tier DESC,a.created_at ASC").bind(eventId).all(),
     env.DB.prepare("SELECT u.id,u.name,u.surname,u.mobile,u.tier,u.region,r.id role_id,r.title role_title,CASE WHEN COALESCE(availability.available,1)=1 THEN 1 ELSE 0 END available,CASE WHEN trim(COALESCE(u.region,''))<>'' AND lower(trim(u.region))=lower(trim(COALESCE(target_event.city,''))) THEN 1 ELSE 0 END region_match,CASE WHEN EXISTS (SELECT 1 FROM shift_assignments overlap_assignment JOIN events overlap_event ON overlap_event.id=overlap_assignment.event_id WHERE overlap_assignment.user_id=u.id AND overlap_assignment.status='confirmed' AND overlap_event.id<>target_event.id AND overlap_event.status IN ('open','closed') AND datetime(overlap_event.starts_at)<datetime("+targetEnd+") AND datetime("+suggestionEnd+")>datetime(target_event.starts_at)) THEN 1 ELSE 0 END overlap FROM event_roles r JOIN events target_event ON target_event.id=r.event_id JOIN users u ON u.role='staff' AND u.status='active' AND u.tier>=r.tier LEFT JOIN staff_availability availability ON availability.user_id=u.id AND availability.day_of_week=? LEFT JOIN shift_assignments a ON a.event_id=r.event_id AND a.user_id=u.id AND a.status IN ('requested','confirmed') WHERE r.event_id=? AND a.id IS NULL ORDER BY overlap ASC,available DESC,region_match DESC,u.tier DESC,u.name LIMIT 30").bind(weekday,eventId).all(),
-    env.DB.prepare("SELECT id,name,surname FROM users WHERE role='supervisor' AND status='active' ORDER BY name,surname").all()
+    env.DB.prepare("SELECT id,name,surname FROM users WHERE role='supervisor' AND status='active' ORDER BY name,surname").all(),
+    eventSupervisors(env,eventId),eventSupervisorTableReady(env),hasOwnerAccess(env,user)
   ]);
   const {checkin_lat,checkin_lng,checkin_radius_m,...rosterEvent}=event;
   return respond({event:{...rosterEvent,checkin_required:hasCheckinLocation({checkin_lat,checkin_lng,checkin_radius_m})},
     crew:crew.results.map(row=>({...row,hours_worked:attendanceHours(row.checked_in_at,row.checked_out_at)})),
-    suggestions:suggestions.results,supervisors:supervisors.results});
+    suggestions:suggestions.results,supervisors:supervisors.results,teamAvailable,
+    additionalSupervisors:team.filter(person=>Number(person.id)!==Number(event.supervisor_id)).map(({id,name,surname})=>({id,name,surname})),
+    canEditSupervisorTeam:['open','closed'].includes(event.status)&&(ownerAccess||Number(event.supervisor_id)===Number(user.id))});
 }
 async function crewContacts(env,user,eventId){
-  if(!await canManageEvent(env,user,eventId))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can view crew contacts.'},403);
+  if(!await canManageEvent(env,user,eventId))return respond({error:'Only assigned event supervisors or an Owner/Co-owner can view crew contacts.'},403);
   const event=await env.DB.prepare("SELECT id,title,starts_at,CASE WHEN datetime('now')>=datetime(starts_at,'-24 hours') AND datetime('now')<=datetime(starts_at,'+48 hours') THEN 1 ELSE 0 END emergency_contacts_available FROM events WHERE id=?").bind(eventId).first();
   if(!event)return respond({error:'Event not found.'},404);
   const emergencyContactsAvailable=Boolean(Number(event.emergency_contacts_available));
@@ -1391,7 +1416,7 @@ async function removeAssignment(request,env,actor,id){
 }
 async function standbyAssignment(env,actor,id){
   
-  if(!await canManageAssignment(env,actor,id))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this assignment.'},403);
+  if(!await canManageAssignment(env,actor,id))return respond({error:'Only assigned event supervisors or an Owner/Co-owner can manage this assignment.'},403);
   const assignment=await env.DB.prepare("SELECT a.id,a.event_id,a.role_id,a.user_id,a.status,u.email,u.name,e.title event_title,e.venue,e.city,e.starts_at,e.call_time,e.status event_status,r.title role_title FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN events e ON e.id=a.event_id JOIN event_roles r ON r.id=a.role_id WHERE a.id=?").bind(id).first();
   if(!assignment||assignment.status!=='requested')return respond({error:'Only an active request can be placed on standby.'},404);
   if(!['open','closed'].includes(assignment.event_status)||new Date(assignment.starts_at).getTime()<=Date.now())return respond({error:'Standby is only available before an open or closed event starts.'},409);
@@ -1460,7 +1485,7 @@ async function staffCheckIn(request,env,user,eventId){
   
   if(user.role!=='staff'||!await member(env,eventId,user.id))return respond({error:'Only confirmed staff can check in to this event.'},403);
   const eventEnd=eventEndSql('e',await eventsHaveEndsAt(env));
-  const event=await env.DB.prepare("SELECT e.id,e.title,e.status,e.supervisor_id,e.starts_at,"+eventEnd+" ends_at,e.call_time,e.venue,e.city,e.checkin_lat,e.checkin_lng,e.checkin_radius_m,s.email supervisor_email,s.name supervisor_name FROM events e LEFT JOIN users s ON s.id=e.supervisor_id AND s.status='active' WHERE e.id=?").bind(eventId).first();
+  const event=await env.DB.prepare("SELECT e.id,e.title,e.status,e.supervisor_id,e.starts_at,"+eventEnd+" ends_at,e.call_time,e.venue,e.city,e.checkin_lat,e.checkin_lng,e.checkin_radius_m FROM events e WHERE e.id=?").bind(eventId).first();
   if(!event||!['open','closed'].includes(event.status))return respond({error:'Check-in is not available for this event.'},400);
   const callAt=databaseTimeMillis(event.call_time||event.starts_at),endAt=databaseTimeMillis(event.ends_at),now=Date.now();
   if(!Number.isFinite(callAt))return respond({error:'This event has an invalid call time. Please contact your supervisor.'},400);
@@ -1483,17 +1508,17 @@ async function staffCheckIn(request,env,user,eventId){
     return respond({ok:true,status:attendance?.status||status,alreadyCheckedIn:true,checkedInAt:attendance?.checked_in_at||null,checkedOutAt:attendance?.checked_out_at||null});
   }
   await audit(env,user,'attendance.self_checked_in','event',eventId,(late?'Late ':'')+(fenced?'location verified self check-in':'self check-in'));
-  if(event.supervisor_id&&Number(event.supervisor_id)!==Number(user.id)){
+  for(const supervisor of await eventSupervisors(env,eventId)){
     const description=user.name+' '+user.surname+' has checked in'+(late?' late':'')+'.';
-    if(event.supervisor_email)await email(env,event.supervisor_id,'Crew check-in: '+event.title,eventEmailBody(description,event),event.supervisor_email,event.supervisor_name);
-    await push(env,event.supervisor_id,'Crew check-in: '+event.title,description,'/',eventId);
+    await email(env,supervisor.id,'Crew check-in: '+event.title,eventEmailBody(description,event),supervisor.email,supervisor.name);
+    await push(env,supervisor.id,'Crew check-in: '+event.title,description,'/',eventId);
   }
   return respond({ok:true,status,late,locationVerified:fenced,checkedInAt:new Date().toISOString()});
 }
 async function staffCheckOut(env,user,eventId){
   
   if(user.role!=='staff'||!await member(env,eventId,user.id))return respond({error:'Only confirmed staff can check out of this event.'},403);
-  const event=await env.DB.prepare("SELECT e.id,e.title,e.status,e.supervisor_id,e.starts_at,e.call_time,e.venue,e.city,s.email supervisor_email,s.name supervisor_name,t.status attendance_status,t.checked_in_at,t.checked_out_at FROM events e LEFT JOIN users s ON s.id=e.supervisor_id AND s.status='active' LEFT JOIN attendance t ON t.event_id=e.id AND t.user_id=? WHERE e.id=?").bind(user.id,eventId).first();
+  const event=await env.DB.prepare("SELECT e.id,e.title,e.status,e.supervisor_id,e.starts_at,e.call_time,e.venue,e.city,t.status attendance_status,t.checked_in_at,t.checked_out_at FROM events e LEFT JOIN attendance t ON t.event_id=e.id AND t.user_id=? WHERE e.id=?").bind(user.id,eventId).first();
   if(!event||event.status==='cancelled')return respond({error:'Check-out is not available for this event.'},400);
   if(!event.checked_in_at)return respond({error:'Check in before checking out.'},409);
   if(event.checked_out_at)return respond({ok:true,alreadyCheckedOut:true,status:event.attendance_status,hoursWorked:attendanceHours(event.checked_in_at,event.checked_out_at),checkedOutAt:event.checked_out_at});
@@ -1501,10 +1526,10 @@ async function staffCheckOut(env,user,eventId){
   if(!checkout)return respond({error:'Your check-out has already been recorded. Refresh and try again.'},409);
   const hoursWorked=attendanceHours(checkout.checked_in_at,checkout.checked_out_at);
   await audit(env,user,'attendance.self_checked_out','event',eventId,'Self check-out');
-  if(event.supervisor_id&&Number(event.supervisor_id)!==Number(user.id)){
+  for(const supervisor of await eventSupervisors(env,eventId)){
     const description=user.name+' '+user.surname+' has checked out'+(hoursWorked===null?'': ' after '+hoursWorked.toFixed(2)+' hours')+'.';
-    if(event.supervisor_email)await email(env,event.supervisor_id,'Crew check-out: '+event.title,eventEmailBody(description,event),event.supervisor_email,event.supervisor_name);
-    await push(env,event.supervisor_id,'Crew check-out: '+event.title,description,'/',eventId);
+    await email(env,supervisor.id,'Crew check-out: '+event.title,eventEmailBody(description,event),supervisor.email,supervisor.name);
+    await push(env,supervisor.id,'Crew check-out: '+event.title,description,'/',eventId);
   }
   return respond({ok:true,status:checkout.status,hoursWorked,checkedOutAt:checkout.checked_out_at});
 }
@@ -1532,7 +1557,7 @@ function correctionTime(value){
 }
 async function correctAttendanceTimes(request,env,user,eventId){
   if(!await canManageEvent(env,user,eventId)){
-    return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can correct attendance times.'},403);
+    return respond({error:'Only assigned event supervisors or an Owner/Co-owner can correct attendance times.'},403);
   }
   const body=await request.json().catch(()=>null),staffUserId=Number(body?.staffUserId);
   const undo=body?.undoCheckOut===true;
@@ -1589,7 +1614,7 @@ async function correctAttendanceTimes(request,env,user,eventId){
 }
 async function promoteStandbyAssignment(env,actor,id){
   
-  if(!await canManageAssignment(env,actor,id))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this assignment.'},403);
+  if(!await canManageAssignment(env,actor,id))return respond({error:'Only assigned event supervisors or an Owner/Co-owner can manage this assignment.'},403);
   const assignment=await env.DB.prepare("SELECT a.id,a.event_id,a.role_id,a.user_id,a.status,w.assignment_id standby,u.email,u.name,u.tier,u.status user_status,r.title role_title,r.tier role_tier,r.capacity,e.title event_title,e.venue,e.city,e.starts_at,e.call_time,e.status event_status FROM shift_assignments a JOIN users u ON u.id=a.user_id JOIN event_roles r ON r.id=a.role_id JOIN events e ON e.id=a.event_id LEFT JOIN assignment_waitlist w ON w.assignment_id=a.id WHERE a.id=?").bind(id).first();
   if(!assignment||assignment.status!=='requested'||!assignment.standby)return respond({error:'Standby assignment not found.'},404);
   if(!['open','closed'].includes(assignment.event_status)||new Date(assignment.starts_at).getTime()<=Date.now())return respond({error:'Standby can only be promoted before an open or closed event starts.'},409);
@@ -1605,26 +1630,92 @@ async function promoteStandbyAssignment(env,actor,id){
   await audit(env,actor,'assignment.promoted','assignment',id,'Promoted from standby');
   return respond({ok:true});
 }
+async function changeAdditionalSupervisor(request,env,actor,eventId){
+  const body=await request.json().catch(()=>null);
+  const supervisorId=Number(body?.supervisorId);
+  const action=body?.action;
+  if(!Number.isSafeInteger(supervisorId)||supervisorId<1||!['add','remove'].includes(action)){
+    return respond({error:'Choose an active supervisor and an action.'},400);
+  }
+  const ownerAccess=await hasOwnerAccess(env,actor);
+  const event=await env.DB.prepare('SELECT id,title,starts_at,call_time,venue,city,status,supervisor_id FROM events WHERE id=?').bind(eventId).first();
+  if(!event)return respond({error:'Event not found.'},404);
+  if(!ownerAccess&&Number(event.supervisor_id)!==Number(actor.id)){
+    return respond({error:'Only the lead supervisor or an Owner/Co-owner can change the supervisor team.'},403);
+  }
+  if(!['open','closed'].includes(event.status)||!event.supervisor_id){
+    return respond({error:'Choose a lead supervisor on an open or closed event first.'},409);
+  }
+  if(!await eventSupervisorTableReady(env))return respond({error:'Adding supervisors is unavailable until the database update is applied.'},503);
+  if(Number(event.supervisor_id)===supervisorId)return respond({error:'Use Change lead supervisor to change the lead.'},400);
+  const target=await env.DB.prepare("SELECT id,name,email FROM users WHERE id=? AND role='supervisor' AND status='active'").bind(supervisorId).first();
+  if(action==='add'&&!target)return respond({error:'Choose an active supervisor.'},400);
+
+  // Recheck the event and target during the write so a concurrent handoff or demotion cannot grant stale access.
+  const eventGuard="e.id=?1 AND e.supervisor_id=?3 AND e.status IN ('open','closed')";
+  const statement=action==='add'
+    ? `INSERT INTO event_supervisors (event_id,user_id) SELECT e.id,u.id FROM events e JOIN users u ON u.id=?2
+       WHERE ${eventGuard} AND u.role='supervisor' AND u.status='active' ON CONFLICT(event_id,user_id) DO NOTHING`
+    : `DELETE FROM event_supervisors WHERE event_id=?1 AND user_id=?2 AND EXISTS (SELECT 1 FROM events e WHERE ${eventGuard})`;
+  const result=await env.DB.prepare(statement).bind(eventId,supervisorId,event.supervisor_id).run();
+  if(!result.meta.changes){
+    const current=await env.DB.prepare('SELECT status,supervisor_id FROM events WHERE id=?').bind(eventId).first();
+    if(!current||current.status!==event.status||current.supervisor_id!==event.supervisor_id){
+      return respond({error:'The event changed. Refresh the roster and try again.'},409);
+    }
+    const stillAssigned=await env.DB.prepare('SELECT 1 FROM event_supervisors WHERE event_id=? AND user_id=?').bind(eventId,supervisorId).first();
+    if(Boolean(stillAssigned)!==(action==='add'))return respond({error:'The supervisor team changed. Refresh the roster and try again.'},409);
+    return respond({ok:true,unchanged:true});
+  }
+  if(action==='remove')await revokeRemovedSupervisorChat(env,eventId,supervisorId);
+  await audit(env,actor,'event.additional_supervisor_'+(action==='add'?'added':'removed'),'event',eventId,'Supervisor '+supervisorId);
+  if(target){
+    const added=action==='add';
+    const subject=(added?'Event supervisor assignment: ':'Event supervisor removed: ')+event.title;
+    const message=added?'You have been added as a supervisor for this event. Open the roster in TroopCloud to review the crew and event details.':'You have been removed from the supervisor team for this event.';
+    await email(env,supervisorId,subject,eventEmailBody(message,event),target.email,target.name);
+    await push(env,supervisorId,subject,message,'/',added?eventId:null);
+  }
+  return respond({ok:true});
+}
+async function revokeRemovedSupervisorChat(env,eventId,userId){
+  if(!env.EVENT_CHAT)return;
+  const user=await env.DB.prepare("SELECT id,role FROM users WHERE id=? AND status='active'").bind(userId).first();
+  if(!user||!await chatMember(env,eventId,user))await revokeEventChat(env,eventId,userId,'Event supervisor access removed');
+}
 async function assignSupervisor(request,env,actor,eventId){
-  const body=await request.json().catch(()=>({})),supervisorId=Number(body.supervisorId);
-  if(!Number.isInteger(supervisorId)||supervisorId<1)return respond({error:'Choose an active supervisor for this event.'},400);
-  if(!await canManageEvent(env,actor,eventId))return respond({error:'Only the assigned event supervisor or an Owner/Co-owner can manage this event.'},403);
-  
+  const body=await request.json().catch(()=>null),supervisorId=Number(body?.supervisorId);
+  if(!Number.isSafeInteger(supervisorId)||supervisorId<1)return respond({error:'Choose an active supervisor for this event.'},400);
   const event=await env.DB.prepare("SELECT e.id,e.title,e.venue,e.city,e.starts_at,e.call_time,e.status,e.supervisor_id,previous.email previous_email,previous.name previous_name FROM events e LEFT JOIN users previous ON previous.id=e.supervisor_id WHERE e.id=?").bind(eventId).first();
   if(!event||!['open','closed'].includes(event.status))return respond({error:'Only open or closed events can be handed to another supervisor.'},409);
+  if(Number(event.supervisor_id)!==Number(actor.id)&&!await hasOwnerAccess(env,actor)){
+    return respond({error:'Only the lead supervisor or an Owner/Co-owner can change the lead.'},403);
+  }
   const next=await env.DB.prepare("SELECT id,name,surname,email FROM users WHERE id=? AND role='supervisor' AND status='active'").bind(supervisorId).first();
   if(!next)return respond({error:'Choose an active supervisor for this event.'},400);
   if(Number(event.supervisor_id)===Number(next.id))return respond({ok:true,unchanged:true});
-  await env.DB.prepare('UPDATE events SET supervisor_id=? WHERE id=?').bind(next.id,eventId).run();
-  const assignmentBody=eventEmailBody('You have been assigned as the event supervisor. Review the roster, event brief and crew communications before the event.',event);
-  await email(env,next.id,'You are assigned: '+event.title,assignmentBody,next.email,next.name);
-  await push(env,next.id,'Event supervisor assignment: '+event.title,'You are now responsible for this event roster.','/',eventId);
-  if(event.supervisor_id&&Number(event.supervisor_id)!==Number(next.id)&&event.previous_email){
-    const handoffBody=eventEmailBody('This event has been handed to another active supervisor. You no longer need to manage its roster.',event);
-    await email(env,event.supervisor_id,'Event supervisor handoff: '+event.title,handoffBody,event.previous_email,event.previous_name);
-    await push(env,event.supervisor_id,'Event supervisor handoff: '+event.title,'This event has been assigned to another supervisor.','/');
+  const update=env.DB.prepare(`UPDATE events SET supervisor_id=?1 WHERE id=?2 AND supervisor_id IS ?3 AND status IN ('open','closed')
+    AND EXISTS (SELECT 1 FROM users WHERE id=?1 AND role='supervisor' AND status='active')`).bind(next.id,eventId,event.supervisor_id);
+  let result;
+  if(await eventSupervisorTableReady(env)){
+    [result]=await env.DB.batch([update,env.DB.prepare(`DELETE FROM event_supervisors WHERE event_id=?1 AND user_id=?2
+      AND EXISTS (SELECT 1 FROM events WHERE id=?1 AND supervisor_id=?2)`).bind(eventId,next.id)]);
+  }else{
+    result=await update.run();
   }
-  await audit(env,actor,'event.supervisor_reassigned','event',eventId,'Supervisor reassigned');
+  if(!result.meta.changes)return respond({error:'The event or supervisor changed. Refresh the roster and try again.'},409);
+  const assignmentBody=eventEmailBody('You have been assigned as the lead supervisor. Review the roster, event brief and crew communications before the event.',event);
+  await email(env,next.id,'You are assigned: '+event.title,assignmentBody,next.email,next.name);
+  await push(env,next.id,'Event supervisor assignment: '+event.title,'You are now the lead supervisor for this event.','/',eventId);
+  if(event.supervisor_id){
+    await revokeRemovedSupervisorChat(env,eventId,event.supervisor_id);
+    if(event.previous_email){
+      const handoffBody=eventEmailBody('This event has a new lead supervisor.',event);
+      await email(env,event.supervisor_id,'Event supervisor handoff: '+event.title,handoffBody,event.previous_email,event.previous_name);
+      await push(env,event.supervisor_id,'Event supervisor handoff: '+event.title,'This event has a new lead supervisor.','/');
+    }
+  }
+  await audit(env,actor,'event.supervisor_reassigned','event',eventId,'Supervisor '+next.id+' assigned as lead');
   return respond({ok:true});
 }
 async function updateEvent(request,env,actor,eventId){const body=await request.json(),fields=eventFields(body);if(fields.error)return respond({error:fields.error},400);const event=await env.DB.prepare('SELECT id FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);await env.DB.prepare('UPDATE events SET title=?,venue=?,starts_at=?,ends_at=?,city=?,map_location=?,call_time=?,event_notes=? WHERE id=?').bind(fields.title,fields.venue,fields.startsAt,fields.endsAt,fields.city,fields.map,fields.callTime,fields.notes,eventId).run();const message=eventEmailBody('Your confirmed shift details have been updated by the event supervisor. Please review the full details below; they replace any earlier information.',{...fields,id:eventId});await emailConfirmedCrew(env,eventId,'Event details updated: '+fields.title,message);await pushConfirmedCrew(env,eventId,'Shift updated: '+fields.title,'Your shift details have changed. Check TroopCloud for the latest time and venue.');await audit(env,actor,'event.updated','event',eventId,fields.title);return respond({ok:true});}
@@ -1677,7 +1768,7 @@ async function updateEventRoles(request,env,actor,eventId){
 
 async function eventStatus(request,env,actor,eventId){const body=await request.json(),status=body.status,reason=safeText(body.reason||'',500);if(!['open','closed','cancelled'].includes(status))return respond({error:'Choose a valid event status.'},400);if(reason===null)return respond({error:'The cancellation reason contains characters that are not allowed.'},400);const event=await env.DB.prepare('SELECT id,title,venue,city,starts_at,call_time,status FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);if(event.status==='completed')return respond({error:'A completed event can no longer be reopened, closed or cancelled.'},400);await env.DB.prepare('UPDATE events SET status=? WHERE id=?').bind(status,eventId).run();if(status==='open')await pushEligibleStaff(env,eventId,'New shifts available: '+event.title,'Roles are open at '+event.venue+'. Choose your shift in TroopCloud.');if(status==='closed'||status==='cancelled')await resolveOutstandingRequests(env,eventId,event,status==='cancelled'?'the event was cancelled':"recruitment for this event has closed");if(status==='cancelled'){const message=eventEmailBody('This event has been cancelled by the event supervisor. Please do not travel to the venue unless you receive new instructions. Reason: '+(reason||'No additional reason was provided.'),event);await emailConfirmedCrew(env,eventId,'Event cancelled: '+event.title,message);await pushConfirmedCrew(env,eventId,'Event cancelled: '+event.title,'This event has been cancelled. Check TroopCloud for details.')}await audit(env,actor,'event.status_changed','event',eventId,status+(reason?': '+reason:''));return respond({ok:true});}
 async function createEvent(request,env,user){const body=await request.json(),fields=eventFields(body,true),checkin=checkinLocationFields(body.checkinLocation);if(fields.error)return respond({error:fields.error},400);if(checkin.error)return respond({error:checkin.error},400);if(!Array.isArray(body.roles)||!body.roles.length||body.roles.length>25)return respond({error:'Add between 1 and 25 roles.'},400);const roles=[];for(const r of body.roles){const title=safeText(r?.title,80),tier=parseStaffTier(r?.tier),capacity=Number(r?.capacity);if(!title||tier===null||!Number.isInteger(capacity)||capacity<1||capacity>500)return respond({error:'Each role needs a name (no < or >), a tier from 1 to 4 and 1 to 500 places.'},400);roles.push({title,tier,capacity})}const requestKey=String(request.headers.get('Idempotency-Key')||'').trim(),hasRequestKey=/^[A-Za-z0-9_-]{16,128}$/.test(requestKey);if(hasRequestKey){const claim=await env.DB.prepare("INSERT OR IGNORE INTO event_creation_requests (user_id,request_key) VALUES (?,?)").bind(user.id,requestKey).run();if(!Number(claim.meta?.changes||0)){const existing=await env.DB.prepare("SELECT event_id FROM event_creation_requests WHERE user_id=? AND request_key=?").bind(user.id,requestKey).first();if(existing?.event_id)return respond({ok:true,id:existing.event_id,duplicate:true});return respond({error:'This event is already being created. Please wait a moment.'},409)}}try{const result=await env.DB.prepare("INSERT INTO events (title,venue,starts_at,ends_at,created_by,supervisor_id,city,map_location,call_time,event_notes,checkin_lat,checkin_lng,checkin_radius_m) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(fields.title,fields.venue,fields.startsAt,fields.endsAt,user.id,user.id,fields.city,fields.map,fields.callTime,fields.notes,checkin.latitude,checkin.longitude,checkin.radius).run();const eventId=result.meta.last_row_id;const statements=roles.map(r=>env.DB.prepare("INSERT INTO event_roles (event_id,title,tier,capacity) VALUES (?,?,?,?)").bind(eventId,r.title,r.tier,r.capacity));await env.DB.batch(statements);if(hasRequestKey)await env.DB.prepare("UPDATE event_creation_requests SET event_id=? WHERE user_id=? AND request_key=?").bind(eventId,user.id,requestKey).run();await pushEligibleStaff(env,eventId,'New shifts available: '+fields.title,'Roles are open at '+fields.venue+'. Choose your shift in TroopCloud.');await audit(env,user,'event.created','event',eventId,fields.title);return respond({ok:true,id:eventId},201)}catch(error){if(hasRequestKey)await env.DB.prepare("DELETE FROM event_creation_requests WHERE user_id=? AND request_key=? AND event_id IS NULL").bind(user.id,requestKey).run().catch(()=>{});throw error}}
-async function deleteEvent(env,actor,eventId){const event=await env.DB.prepare('SELECT id,title,venue,city,starts_at,call_time,image_key FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);const noticeBody=eventEmailBody('This event has been permanently removed by the event supervisor. Please do not travel to the venue unless you receive new instructions.',event);await emailConfirmedCrew(env,eventId,'Event removed: '+event.title,noticeBody);await pushConfirmedCrew(env,eventId,'Event removed: '+event.title,'This event has been removed. Please do not travel to the venue.','/');const messages=await env.DB.prepare('SELECT image_key FROM event_messages WHERE event_id=? AND image_key IS NOT NULL').bind(eventId).all();const keys=[event.image_key,...messages.results.map(message=>message.image_key)].filter(Boolean);if(env.DOCUMENTS)await Promise.all(keys.map(key=>env.DOCUMENTS.delete(key).catch(()=>{})));const incidentChanges=await incidentTablesReady(env)?[
+async function deleteEvent(env,actor,eventId){const event=await env.DB.prepare('SELECT id,title,venue,city,starts_at,call_time,image_key,supervisor_id FROM events WHERE id=?').bind(eventId).first();if(!event)return respond({error:'Event not found.'},404);if(Number(event.supervisor_id)!==Number(actor.id)&&!await hasOwnerAccess(env,actor))return respond({error:'Only the lead supervisor or an Owner/Co-owner can permanently delete this event.'},403);const noticeBody=eventEmailBody('This event has been permanently removed by the event supervisor. Please do not travel to the venue unless you receive new instructions.',event);await emailConfirmedCrew(env,eventId,'Event removed: '+event.title,noticeBody);await pushConfirmedCrew(env,eventId,'Event removed: '+event.title,'This event has been removed. Please do not travel to the venue.','/');const messages=await env.DB.prepare('SELECT image_key FROM event_messages WHERE event_id=? AND image_key IS NOT NULL').bind(eventId).all();const keys=[event.image_key,...messages.results.map(message=>message.image_key)].filter(Boolean);if(env.DOCUMENTS)await Promise.all(keys.map(key=>env.DOCUMENTS.delete(key).catch(()=>{})));const incidentChanges=await incidentTablesReady(env)?[
   env.DB.prepare("INSERT INTO incident_updates (incident_id,user_id,kind,body) SELECT id,?,'note','Linked event removed.' FROM incidents WHERE event_id=?").bind(actor.id,eventId),
   env.DB.prepare("INSERT INTO audit_log (actor_user_id,action,target_type,target_id,detail) SELECT ?,'incident.event_unlinked','incident',id,'' FROM incidents WHERE event_id=?").bind(actor.id,eventId),
   env.DB.prepare('UPDATE incidents SET updated_at=CURRENT_TIMESTAMP WHERE event_id=?').bind(eventId)
@@ -1720,7 +1811,7 @@ async function sendScheduledEventReminders(env){
     }
   }catch(error){console.error('Scheduled reminder failed',String(error))}
 }
-async function rating(request,env,user,eventId){const body=await request.json(),scores=['attendance','readiness','service'],staffUserId=Number(body.staffUserId),event=await env.DB.prepare('SELECT status,supervisor_id FROM events WHERE id=?').bind(eventId).first();if(!event||event.status!=='completed')return respond({error:'Supervisor assessments are available once the event is completed.'},400);if(Number(event.supervisor_id)!==Number(user.id))return respond({error:'Only the assigned event supervisor can assess this crew.'},403);if(!Number.isInteger(staffUserId)||staffUserId===Number(user.id))return respond({error:'A supervisor cannot assess themselves.'},400);if(!scores.every(k=>Number(body[k])>=1&&Number(body[k])<=5))return respond({error:'Each score must be between 1 and 5.'},400);if(!await member(env,eventId,staffUserId))return respond({error:'That staff member did not work this event.'},400);await env.DB.prepare("INSERT OR REPLACE INTO supervisor_ratings (event_id,supervisor_id,staff_user_id,attendance,readiness,service,note) VALUES (?,?,?,?,?,?,?)").bind(eventId,user.id,staffUserId,body.attendance,body.readiness,body.service,String(body.note||'').slice(0,1000)).run();await audit(env,user,'crew.rated','user',staffUserId,'Event '+eventId);return respond({ok:true});}
+async function rating(request,env,user,eventId){const body=await request.json(),scores=['attendance','readiness','service'],staffUserId=Number(body.staffUserId),event=await env.DB.prepare('SELECT status,supervisor_id FROM events WHERE id=?').bind(eventId).first();if(!event||event.status!=='completed')return respond({error:'Supervisor assessments are available once the event is completed.'},400);if(!await isAssignedEventSupervisor(env,user,eventId))return respond({error:'Only assigned event supervisors can assess this crew.'},403);if(!Number.isInteger(staffUserId)||staffUserId===Number(user.id))return respond({error:'A supervisor cannot assess themselves.'},400);if(!scores.every(k=>Number(body[k])>=1&&Number(body[k])<=5))return respond({error:'Each score must be between 1 and 5.'},400);if(!await member(env,eventId,staffUserId))return respond({error:'That staff member did not work this event.'},400);const saved=await env.DB.prepare("INSERT INTO supervisor_ratings (event_id,supervisor_id,staff_user_id,attendance,readiness,service,note) VALUES (?,?,?,?,?,?,?) ON CONFLICT(event_id,staff_user_id) DO UPDATE SET attendance=excluded.attendance,readiness=excluded.readiness,service=excluded.service,note=excluded.note WHERE supervisor_ratings.supervisor_id=excluded.supervisor_id").bind(eventId,user.id,staffUserId,body.attendance,body.readiness,body.service,String(body.note||'').slice(0,1000)).run();if(!saved.meta.changes)return respond({error:'This crew member has already been assessed by another supervisor.'},409);await audit(env,user,'crew.rated','user',staffUserId,'Event '+eventId);return respond({ok:true});}
 function eventDayKey(value){const date=new Date(value);if(Number.isNaN(date.getTime()))return '';const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Johannesburg',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date);return parts.filter(part=>part.type!=='literal').map(part=>part.value).join('-')}
 function eventEmailDate(value){const date=new Date(value);return Number.isNaN(date.getTime())?'To be confirmed':date.toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg',weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'});}
 function eventEmailBody(intro,event,roleTitle=''){const title=String(event?.event_title||event?.title||'Event to be confirmed'),venue=String(event?.venue||'Venue to be confirmed'),city=String(event?.city||'').trim(),starts=eventEmailDate(event?.starts_at||event?.startsAt),call=event?.call_time||event?.callTime?eventEmailDate(event.call_time||event.callTime):'To be confirmed',location=city?venue+', '+city:venue;const text=intro+'\n\nEvent details:\n• Event: '+title+'.'+(roleTitle?'\n• Role: '+roleTitle+'.':'')+'\n• Location: '+location+'.\n• Event start: '+starts+'.'+(event?.ends_at||event?.endsAt?'\n• Event end: '+eventEmailDate(event.ends_at||event.endsAt)+'.':'')+'\n• Staff call time: '+call+'.';return {text,eventId:Number(event?.event_id||(!event?.event_title&&event?.id)||0)};}

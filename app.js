@@ -786,7 +786,7 @@ async function showRoster(id){
     const canEditTeam=d.canEditSupervisorTeam&&d.teamAvailable&&leadId>0;
     const teamRows=team.map(person=>'<div class="shift"><span>'+esc(supervisorName(person))+'</span>'+
       (canEditTeam?'<button class="action outline" type="button" aria-label="Remove '+esc(supervisorName(person))+'" data-remove-event-supervisor="'+Number(person.id)+'">Remove</button>':'')+'</div>').join('');
-    const additionalControls=canEditTeam&&candidates.length?'<form id="addEventSupervisor" class="roster-supervisor-controls"><label>Additional supervisor<select required name="supervisorId"><option value="">Choose active supervisor</option>'+candidates.map(supervisorOption).join('')+'</select></label><button class="action outline">Add supervisor</button></form>':'';
+    const additionalControls=canEditTeam&&candidates.length?'<form id="addEventSupervisor" class="roster-supervisor-controls"><label>Additional supervisor<select required name="supervisorId" aria-label="Additional supervisor"><option value="">Choose active supervisor</option>'+candidates.map(supervisorOption).join('')+'</select></label><button class="action outline">Add supervisor</button></form>':'';
     const supervision='<section class="form-section"><h2>On-site supervisors</h2><p><strong>Lead supervisor</strong> · '+
       esc([d.event.supervisor_name,d.event.supervisor_surname].filter(Boolean).join(' ')||'Unassigned')+'</p>'+leadControls+
       (d.teamAvailable?'<h3>Additional supervisors</h3>'+(teamRows||'<p class="muted">No additional supervisors assigned.</p>')+additionalControls:'')+'</section>';

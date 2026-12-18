@@ -775,7 +775,21 @@ async function showRoster(id){
         '<span class="tc-friendly-date" data-tc-friendly="true">Check-in: '+checkIn+'</span>'+
         '<span class="tc-friendly-date" data-tc-friendly="true">Check-out: '+checkOut+'</span></div><div class="roster-actions">'+actions+editTimes+undo+(contact?' '+contact:'')+'</div></div>';
     }).join('')||'<p class="muted">No staff requests yet.</p>';
-    const supervisors=(d.supervisors||[]).map(person=>'<option value="'+Number(person.id)+'"'+(Number(person.id)===Number(d.event.supervisor_id)?' selected':'')+'>'+esc((person.name||'')+' '+(person.surname||''))+'</option>').join('');
+    const supervisorName=person=>[person.name,person.surname].filter(Boolean).join(' ');
+    const leadId=Number(d.event.supervisor_id);
+    const team=d.additionalSupervisors||[];
+    const assignedIds=new Set([leadId,...team.map(person=>Number(person.id))]);
+    const candidates=(d.supervisors||[]).filter(person=>!assignedIds.has(Number(person.id)));
+    const supervisorOption=person=>'<option value="'+Number(person.id)+'">'+esc(supervisorName(person))+'</option>';
+    const leadOptions=(d.supervisors||[]).filter(person=>Number(person.id)!==leadId).map(supervisorOption).join('');
+    const leadControls=d.canEditSupervisorTeam?'<div class="roster-supervisor-controls"><label>New lead supervisor<select id="eventSupervisor"><option value="">Choose active supervisor</option>'+leadOptions+'</select></label><button class="action outline" id="assignSupervisor">Change lead supervisor</button></div>':'';
+    const canEditTeam=d.canEditSupervisorTeam&&d.teamAvailable&&leadId>0;
+    const teamRows=team.map(person=>'<div class="shift"><span>'+esc(supervisorName(person))+'</span>'+
+      (canEditTeam?'<button class="action outline" type="button" aria-label="Remove '+esc(supervisorName(person))+'" data-remove-event-supervisor="'+Number(person.id)+'">Remove</button>':'')+'</div>').join('');
+    const additionalControls=canEditTeam&&candidates.length?'<form id="addEventSupervisor" class="roster-supervisor-controls"><label>Additional supervisor<select required name="supervisorId"><option value="">Choose active supervisor</option>'+candidates.map(supervisorOption).join('')+'</select></label><button class="action outline">Add supervisor</button></form>':'';
+    const supervision='<section class="form-section"><h2>On-site supervisors</h2><p><strong>Lead supervisor</strong> · '+
+      esc([d.event.supervisor_name,d.event.supervisor_surname].filter(Boolean).join(' ')||'Unassigned')+'</p>'+leadControls+
+      (d.teamAvailable?'<h3>Additional supervisors</h3>'+(teamRows||'<p class="muted">No additional supervisors assigned.</p>')+additionalControls:'')+'</section>';
     const suggestions=(d.suggestions||[]).map((s,index)=>{
       const phone=rosterCallNumber(s.mobile),mobile=String(s.mobile||'').trim(),availability=Number(s.available)?'Available that day':'Marked unavailable that day',region=Number(s.region_match)?'Region match':'Region differs',overlap=Number(s.overlap)?'Overlaps another confirmed shift':'No confirmed overlap',assignDisabled=Number(s.overlap)?' disabled title="This person has an overlapping confirmed shift"':'';
       const call=phone?'<a class="action outline" href="tel:+'+phone+'">Call</a>':'';
@@ -783,8 +797,7 @@ async function showRoster(id){
       return '<li><div><b>'+esc((s.name||'')+' '+(s.surname||''))+'</b><small>Tier '+Number(s.tier)+' · eligible for '+esc(s.role_title||'this role')+'</small><small>Mobile: '+esc(mobile||'Not available')+' · '+availability+' · '+region+' · '+overlap+'</small></div><div class="roster-actions"><button class="action" data-assign-suggestion="'+index+'"'+assignDisabled+'>Assign</button> '+call+(whatsapp?' '+whatsapp:'')+'</div></li>';
     }).join('')||'<li>No eligible replacement suggestions right now.</li>';
     shell('<button class="back" id="back">← Supervisor tools</button><section class="form-page roster-page"><div class="form-head"><h1>'+esc(d.event.title)+' roster</h1><p>Requests are ranked by tier and application time. Confirmed crew can be checked in live.</p><p>Venue location verification is '+(d.event.checkin_required?'required':'off')+'.</p>'+eventIncidentLink()+'</div>'+
-      '<section class="form-section"><h2>Assigned supervisor</h2><p>'+esc(((d.event.supervisor_name||'Unassigned')+' '+(d.event.supervisor_surname||'')).trim())+'</p>'+
-      '<div class="roster-supervisor-controls"><label>Event supervisor<select id="eventSupervisor"><option value="">Choose active supervisor</option>'+supervisors+'</select></label><button class="action outline" id="assignSupervisor">Assign supervisor</button></div></section>'+
+      supervision+
       '<section class="form-section"><h2>Applications, standby and attendance</h2>'+
       '<p>Times are shown in SAST. Marking someone Checked in keeps their original check-in and any recorded check-out.</p>'+
       '<button type="button" class="action outline" id="downloadAttendanceCsv">Download attendance (CSV)</button><div class="roster-crew-list">'+crew+'</div></section>'+
@@ -792,7 +805,41 @@ async function showRoster(id){
     document.querySelector('#back').onclick=supervisor;
     bindEventIncidentLink(id,()=>showRoster(id),'Back to roster');
     document.querySelector('#downloadAttendanceCsv').onclick=event=>downloadAttendanceCsv(id,event.currentTarget);
-    document.querySelector('#assignSupervisor').onclick=async()=>{const select=document.querySelector('#eventSupervisor'),supervisorId=Number(select.value),person=(d.supervisors||[]).find(item=>Number(item.id)===supervisorId);if(!person){notice('Choose an active supervisor.');return}const name=((person.name||'')+' '+(person.surname||'')).trim();if(!await tcConfirm('Hand this event to '+name+'? They will be notified immediately.',{title:'Assign event supervisor',confirmLabel:'Assign supervisor'}))return;try{await api('/api/supervisor/events/'+id+'/supervisor','POST',{supervisorId});notice(name+' is now assigned and has been notified.');showRoster(id)}catch(error){notice(error.message)}};
+    const leadButton=document.querySelector('#assignSupervisor');
+    if(leadButton)leadButton.onclick=async()=>{
+      const supervisorId=Number(document.querySelector('#eventSupervisor').value);
+      const person=(d.supervisors||[]).find(candidate=>Number(candidate.id)===supervisorId);
+      if(!person){notice('Choose an active supervisor.');return}
+      const name=supervisorName(person);
+      if(!await tcConfirm('Make '+name+' the lead supervisor? The previous lead will come off the supervisor team.',{title:'Change lead supervisor',confirmLabel:'Change lead'}))return;
+      leadButton.disabled=true;
+      try{
+        await api('/api/supervisor/events/'+id+'/supervisor','POST',{supervisorId});
+        notice(name+' is now the lead supervisor.');
+        await showRoster(id);
+      }catch(error){notice(error.message)}finally{leadButton.disabled=false}
+    };
+    const changeTeam=async(action,supervisorId,button)=>{
+      button.disabled=true;
+      try{
+        await api('/api/supervisor/events/'+id+'/additional-supervisors','POST',{action,supervisorId});
+        notice(action==='add'?'Supervisor added to this event.':'Supervisor removed from this event.');
+        await showRoster(id);
+      }catch(error){notice(error.message)}finally{button.disabled=false}
+    };
+    const addForm=document.querySelector('#addEventSupervisor');
+    if(addForm)addForm.onsubmit=event=>{
+      event.preventDefault();
+      const supervisorId=Number(new FormData(addForm).get('supervisorId'));
+      return changeTeam('add',supervisorId,addForm.querySelector('button'));
+    };
+    document.querySelectorAll('[data-remove-event-supervisor]').forEach(button=>button.onclick=async()=>{
+      const supervisorId=Number(button.dataset.removeEventSupervisor);
+      const person=team.find(candidate=>Number(candidate.id)===supervisorId);
+      if(await tcConfirm('Remove '+supervisorName(person)+' from this event’s supervisor team?',{title:'Remove supervisor',confirmLabel:'Remove supervisor',danger:true})){
+        await changeTeam('remove',supervisorId,button);
+      }
+    });
     document.querySelectorAll('[data-approve-request]').forEach(button=>button.onclick=()=>reviewRequest(id,button.dataset.approveRequest,'approve'));
     document.querySelectorAll('[data-decline-request]').forEach(button=>button.onclick=()=>reviewRequest(id,button.dataset.declineRequest,'decline'));
     document.querySelectorAll('[data-standby]').forEach(button=>button.onclick=async()=>{try{await api('/api/supervisor/assignments/'+button.dataset.standby+'/standby','POST',{});notice('Staff member added to standby and notified.');showRoster(id)}catch(error){notice(error.message)}});
